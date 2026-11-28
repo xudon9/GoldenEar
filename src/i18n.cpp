@@ -93,8 +93,20 @@ std::wstring Localizer::sampleRate(int hz) const {
 }
 
 std::wstring Localizer::pValue(double value) const {
-    auto label = value < 0.001 ? std::wstring(L"p < 0.001") : value > 0.05 && value < 0.0505 ?
-        std::wstring(L"p > 0.050") : std::format(L"p = {:.3f}", value);
+    auto label = value < veryStrongEvidenceThreshold ? std::format(L"p < {:.3f}", veryStrongEvidenceThreshold) :
+        std::format(L"p = {:.3f}", value);
+    // Make a rounded value at a threshold agree with the label based on the full precision.
+    for (const double threshold : {evidenceThreshold, strongEvidenceThreshold, veryStrongEvidenceThreshold}) {
+        if (value > threshold && value - threshold <= 0.0005 && label == std::format(L"p = {:.3f}", threshold)) {
+            label[2] = L'>';
+            break;
+        }
+    }
     if (current == Language::Spanish) std::replace(label.begin(), label.end(), L'.', L',');
     return label;
+}
+
+std::wstring_view Localizer::evidenceLabel(EvidenceLevel level) const {
+    constexpr std::array labels {Text::Inconclusive, Text::Evidence, Text::StrongEvidence, Text::VeryStrongEvidence};
+    return get(labels[static_cast<std::size_t>(level)]);
 }

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "evidence.hpp"
+
 #include <format>
 #include <span>
 #include <string>
@@ -35,6 +37,7 @@ public:
 
     std::wstring sampleRate(int hz) const;
     std::wstring pValue(double value) const;
+    std::wstring_view evidenceLabel(EvidenceLevel level) const;
 
 private:
     Language current;

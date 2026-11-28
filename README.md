@@ -44,6 +44,17 @@ Results show exact counts out of all answers, false alarms out of silent trials,
 
 The age labels are published estimates of typical upper frequency limits for age groups. For example, 16.7 kHz is the reference for ages 30–39. The test measures audibility at a single playback level through your own equipment, so the labels provide population context and the result describes your listening setup. [Lawton, HSE report CRR 343/2001, Table 15](https://eprints.soton.ac.uk/10750/) · [UK Health Protection Agency, Table 2.5](https://assets.publishing.service.gov.uk/media/5a7dfba8ed915d74e33ef48e/RCE-14_for_web_with_security.pdf)
 
+## Reading adjusted p-values
+
+Hearing Range and the codec tests show the adjusted p-value alongside an evidence label. The labels describe evidence of performance above the mode’s guessing baseline. Read them alongside the number of correct answers and total trials. [ASA statement on p-values](https://doi.org/10.1080/00031305.2016.1154108)
+
+| Adjusted p | Evidence above chance |
+| --- | --- |
+| p ≤ 0.001 | Very strong evidence |
+| 0.001 < p ≤ 0.01 | Strong evidence |
+| 0.01 < p ≤ 0.05 | Evidence |
+| p > 0.05 | Inconclusive |
+
 ## Bluetooth presets
 
 Bluetooth presets encode and decode the track locally at 48 kHz. You can listen on any Windows audio output. The scenario labels illustrate where you might encounter each setting. Actual settings depend on the devices and connection, and the tests use a fixed preset throughout each trial.

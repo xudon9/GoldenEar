@@ -1,5 +1,6 @@
 #pragma once
 
+#include "evidence.hpp"
 #include "session.hpp"
 
 #include <bit>
@@ -41,7 +42,7 @@ struct HearingScore {
 
     bool detected(std::size_t familySize) const {
         // Correctly distinguishing two counts rules out a single repeated answer, even without a silent trial.
-        return std::popcount(correctCounts) >= 2 && accuracy.adjustedP(familySize) <= 0.05;
+        return std::popcount(correctCounts) >= 2 && accuracy.adjustedP(familySize) <= evidenceThreshold;
     }
 };
 

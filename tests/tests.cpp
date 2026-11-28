@@ -46,6 +46,16 @@ void testLanguages() {
     }
     const Localizer spanish(Language::Spanish);
     require(spanish.sampleRate(22050) == L"22,05 kHz" && spanish.pValue(0.04) == L"p = 0,040", "Spanish decimal display is incorrect");
+    const Localizer english;
+    require(english.pValue(0.0501) == L"p > 0.050" && english.pValue(0.0101) == L"p > 0.010" &&
+            spanish.pValue(0.0011) == L"p > 0,001" && english.pValue(0.0106) == L"p = 0.011" &&
+            english.pValue(0.001) == L"p = 0.001" && english.pValue(0.0009) == L"p < 0.001",
+            "P-value rounding must preserve the side of each evidence threshold");
+    require(english.evidenceLabel(EvidenceLevel::Inconclusive) == L"Inconclusive" &&
+            english.evidenceLabel(EvidenceLevel::Evidence) == L"Evidence" &&
+            english.evidenceLabel(EvidenceLevel::Strong) == L"Strong evidence" &&
+            english.evidenceLabel(EvidenceLevel::VeryStrong) == L"Very strong evidence",
+            "Evidence labels must be mapped to the correct p-value bands");
     require(Localizer().sampleRate(44100) == L"44.1 kHz", "English decimal display is incorrect");
     require(Localizer(Language::SimplifiedChinese).format(Text::AbxAnswer, L'A', L'B') == L"X 与 A 相同。B 是无损版本。",
             "Answer formatting lost the selected samples");
@@ -179,6 +189,10 @@ void testSessions() {
 }
 
 void testEvidence() {
+    require(evidenceLevel(0.0501) == EvidenceLevel::Inconclusive && evidenceLevel(0.05) == EvidenceLevel::Evidence &&
+            evidenceLevel(0.0101) == EvidenceLevel::Evidence && evidenceLevel(0.01) == EvidenceLevel::Strong &&
+            evidenceLevel(0.0011) == EvidenceLevel::Strong && evidenceLevel(0.001) == EvidenceLevel::VeryStrong,
+            "P-value cutoffs must include their upper endpoints and use full precision");
     Score score;
     require(score.adjustedP(1) == 1.0, "Zero answers must give no statistical evidence");
     score.record(true);

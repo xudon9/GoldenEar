@@ -1147,12 +1147,14 @@ void App::results(Canvas& canvas) {
         } else if (session && session->scores[i].total) {
             const auto& score = session->scores[i];
             const double p = score.adjustedP(session->enabled.size());
+            const auto evidence = evidenceLevel(p);
+            const bool aboveChance = evidence != EvidenceLevel::Inconclusive;
             canvas.label(std::to_wstring(score.correct) + L" / " + std::to_wstring(score.total), rect(933, y + 2, 81, 27), Font::Mono, colors.textColor, DT_CENTER);
             canvas.label(percent(score.correct, score.total), rect(933, y + 26, 81, 19), Font::Small, colors.muted, DT_CENTER);
             canvas.label(locale.pValue(p), rect(1016, y + 2, 100, 27), Font::Mono,
-                         p <= 0.05 ? colors.accent : colors.textColor, DT_RIGHT);
-            canvas.label(t(p <= 0.05 ? Text::AboveChance : Text::Inconclusive), rect(1016, y + 26, 100, 19), Font::Small,
-                         p <= 0.05 ? colors.accent : colors.muted, DT_RIGHT);
+                         aboveChance ? colors.accent : colors.textColor, DT_RIGHT);
+            canvas.label(locale.evidenceLabel(evidence), rect(991, y + 26, 125, 19), Font::Small,
+                         aboveChance ? colors.accent : colors.muted, DT_RIGHT);
         } else {
             canvas.label(L"—", rect(933, y + 4, 81, 30), Font::Mono, colors.muted, DT_CENTER);
             canvas.label(L"—", rect(1016, y + 4, 100, 30), Font::Mono, colors.muted, DT_RIGHT);
@@ -1281,14 +1283,14 @@ void App::hearingResults(Canvas& canvas) {
         meta.append(L"  /  ").append(t(hearingActive && !hearing->complete() ? Text::InProgress : Text::Finished));
     }
     canvas.label(meta, rect(787, 174, 330, 26), Font::Small, colors.muted);
-    canvas.stroke(787, 215, 1116, 215, colors.line);
-    canvas.label(t(Text::HearingFrequencyColumn), rect(787, 218, 77, 25), Font::Small, colors.muted);
-    canvas.label(t(Text::HearingAgeColumn), rect(864, 218, 75, 25), Font::Small, colors.muted);
-    canvas.label(t(Text::CorrectColumn), rect(939, 218, 62, 25), Font::Small, colors.muted, DT_CENTER);
-    canvas.label(t(Text::HearingFalseAlarmsColumn), rect(1001, 218, 60, 25), Font::Small, colors.muted, DT_CENTER);
-    canvas.label(t(Text::HearingPValueColumn), rect(1061, 218, 55, 25), Font::Small, colors.muted, DT_RIGHT);
+    canvas.stroke(787, 199, 1116, 199, colors.line);
+    canvas.label(t(Text::HearingFrequencyColumn), rect(787, 200, 77, 23), Font::Small, colors.muted);
+    canvas.label(t(Text::HearingAgeColumn), rect(864, 200, 75, 23), Font::Small, colors.muted);
+    canvas.label(t(Text::CorrectColumn), rect(939, 200, 62, 23), Font::Small, colors.muted, DT_CENTER);
+    canvas.label(t(Text::HearingFalseAlarmsColumn), rect(1001, 200, 60, 23), Font::Small, colors.muted, DT_CENTER);
+    canvas.label(t(Text::HearingPValueColumn), rect(1061, 200, 55, 23), Font::Small, colors.muted, DT_RIGHT);
 
-    int y = 245;
+    int y = 224;
     int highest = 0;
     for (std::size_t i = 0; i < hearingFrequencies.size(); ++i) {
         if (hearing ? !hearing->includes(i) : (settings.hearingEnabled & (1U << i)) == 0) continue;
@@ -1297,27 +1299,36 @@ void App::hearingResults(Canvas& canvas) {
         const bool detected = score && score->detected(hearing->frequencyCount());
         if (detected) highest = frequency.hz;
         canvas.stroke(787, y, 1116, y, colors.line);
-        canvas.label(frequencyLabel(frequency.hz), rect(787, y, 76, 24), Font::Body,
+        canvas.label(frequencyLabel(frequency.hz), rect(787, y + 1, 76, 14), Font::Small,
                      detected ? colors.accent : colors.textColor);
-        canvas.label(ageBandLabel(frequency), rect(864, y, 76, 24), Font::Small, colors.muted);
+        canvas.label(ageBandLabel(frequency), rect(864, y + 1, 76, 14), Font::Small, colors.muted);
         const auto fraction = [](unsigned count, unsigned total) {
             return total ? std::to_wstring(count) + L"/" + std::to_wstring(total) : std::wstring(L"—");
         };
-        canvas.label(score ? fraction(score->accuracy.correct, score->accuracy.total) : L"—", rect(939, y, 62, 24),
+        canvas.label(score ? fraction(score->accuracy.correct, score->accuracy.total) : L"—", rect(939, y + 1, 62, 14),
                      Font::Small, colors.textColor, DT_CENTER);
-        canvas.label(score ? fraction(score->falseAlarms, score->silentTrials) : L"—", rect(1001, y, 60, 24),
+        canvas.label(score ? fraction(score->falseAlarms, score->silentTrials) : L"—", rect(1001, y + 1, 60, 14),
                      Font::Small, colors.textColor, DT_CENTER);
-        const auto p = score && score->accuracy.total ? locale.pValue(score->accuracy.adjustedP(hearing->frequencyCount())) : L"—";
-        canvas.label(p, rect(1053, y, 63, 24), Font::Small, detected ? colors.accent : colors.textColor, DT_RIGHT);
-        y += 24;
+        const auto pArea = rect(1053, y + 1, 63, 14);
+        if (score && score->accuracy.total) {
+            const double p = score->accuracy.adjustedP(hearing->frequencyCount());
+            const auto evidence = evidenceLevel(p);
+            const bool aboveChance = evidence != EvidenceLevel::Inconclusive;
+            canvas.label(locale.pValue(p), pArea, Font::Small, aboveChance ? colors.accent : colors.textColor, DT_RIGHT);
+            canvas.label(locale.evidenceLabel(evidence), rect(986, y + 13, 130, 14), Font::Small,
+                         aboveChance ? colors.accent : colors.muted, DT_RIGHT);
+        } else {
+            canvas.label(L"—", pArea, Font::Small, colors.muted, DT_RIGHT);
+        }
+        y += 27;
     }
     canvas.stroke(787, y, 1116, y, colors.line);
     if (hearing && hearing->answers()) {
         const auto summary = highest ? locale.format(Text::HearingDetected, frequencyLabel(highest)) : std::wstring(t(Text::HearingNoDetection));
-        canvas.label(summary, rect(787, y + 4, 330, 24), Font::Bold, highest ? colors.accent : colors.muted);
-        y += 28;
+        canvas.label(summary, rect(787, y + 3, 330, 22), Font::Bold, highest ? colors.accent : colors.muted);
+        y += 23;
     }
-    canvas.paragraph(t(Text::HearingPHelp), rect(787, y + 6, 330, 55), Font::Small);
+    canvas.paragraph(t(Text::HearingPHelp), rect(787, y + 4, 330, 40), Font::Small);
     if (hearingActive) {
         if (settings.restartOnFinish) {
             button(canvas, Finish, rect(787, 615, 330, 32),
