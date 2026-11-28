@@ -287,7 +287,7 @@ std::vector<BundledTrack> loadBundledTracks() {
 }
 
 struct Settings {
-    static constexpr auto currentVersion = "GoldenEar12";
+    static constexpr auto currentVersion = "GoldenEar13";
 
     std::vector<fs::path> tracks;
     std::array<int, KeyCount> keys = defaultKeys;
@@ -298,6 +298,7 @@ struct Settings {
     Codec codec = Codec::Mp3;
     unsigned enabled = (1U << profiles.size()) - 1;
     unsigned hearingEnabled = defaultHearingFrequencies;
+    Difficulty hearingDifficulty = Difficulty::Random;
     LanguageSetting language = LanguageSetting::Auto;
     ThemeSetting theme = ThemeSetting::System;
     std::optional<COLORREF> accentColor;
@@ -324,7 +325,8 @@ struct Settings {
         std::ifstream in(file);
         std::string version;
         if (!(in >> version)) return;
-        const bool hasHearingRange = version == currentVersion;
+        const bool hasHearingDifficulty = version == currentVersion;
+        const bool hasHearingRange = hasHearingDifficulty || version == "GoldenEar12";
         const bool hasCacheLimit = hasHearingRange || version == "GoldenEar11";
         const bool hasNewShortcutDefaults = hasCacheLimit || version == "GoldenEar10";
         const bool hasAccent = hasNewShortcutDefaults || version == "GoldenEar9";
@@ -391,6 +393,11 @@ struct Settings {
             if (!(in >> savedFrequencies)) return;
             if (savedFrequencies & hearingFrequencyMask) hearingEnabled = savedFrequencies & hearingFrequencyMask;
         }
+        if (hasHearingDifficulty) {
+            int savedHearingDifficulty = 0;
+            if (!(in >> savedHearingDifficulty)) return;
+            if (savedHearingDifficulty == static_cast<int>(Difficulty::Ladder)) hearingDifficulty = Difficulty::Ladder;
+        }
         auto savedKeys = keys;
         std::vector<int> read;
         for (auto& key : savedKeys) {
@@ -423,7 +430,7 @@ struct Settings {
             << ' ' << languageCode(language) << ' ' << includeBundled << ' ' << static_cast<int>(theme)
             << ' ' << (accentColor ? 1 : 0) << ' ' << static_cast<unsigned>(accentColor.value_or(0)) << ' ' << practice
             << ' ' << restartOnFinish << ' ' << shuffleTracks << ' ' << static_cast<int>(codec) << ' ' << trialsPerLevel
-            << ' ' << cacheLimitMiB << ' ' << hearingEnabled << '\n';
+            << ' ' << cacheLimitMiB << ' ' << hearingEnabled << ' ' << static_cast<int>(hearingDifficulty) << '\n';
         for (int key : keys) out << key << ' ';
         out << '\n';
         for (const auto& path : tracks) {
@@ -614,6 +621,7 @@ private:
     void paint();
     void draw(Canvas& canvas);
     void setup(Canvas& canvas);
+    void difficultyChoices(Canvas& canvas, Difficulty difficulty);
     void listening(Canvas& canvas);
     void results(Canvas& canvas);
     void hearingSetup(Canvas& canvas);
@@ -1005,6 +1013,14 @@ void App::draw(Canvas& canvas) {
     if (!status.empty()) canvas.label(status, rect(40, 697, 1101, 25), Font::Small, colors.muted);
 }
 
+void App::difficultyChoices(Canvas& canvas, Difficulty difficulty) {
+    canvas.label(t(Text::Difficulty), rect(65, 275, 650, 24), Font::Bold);
+    choice(canvas, {DifficultyBase, rect(65, 301, 321, 37), ControlRole::Radio,
+                   difficulty == Difficulty::Random, DifficultyBase}, t(Text::Random));
+    choice(canvas, {DifficultyBase + 1, rect(396, 301, 321, 37), ControlRole::Radio,
+                   difficulty == Difficulty::Ladder, DifficultyBase}, t(Text::Ladder));
+}
+
 void App::setup(Canvas& canvas) {
     canvas.label(t(session || hearing ? Text::AnotherSession : Text::ListeningTestSetup), rect(64, 127, 654, 46), Font::Hero);
     canvas.label(t(Text::TestType), rect(65, 181, 650, 24), Font::Bold);
@@ -1018,11 +1034,7 @@ void App::setup(Canvas& canvas) {
     }
     constexpr std::array descriptions {Text::AbxDescription, Text::IdentifyDescription};
     canvas.label(t(descriptions[static_cast<std::size_t>(settings.mode)]), rect(65, 246, 650, 22), Font::Small, colors.muted);
-    canvas.label(t(Text::Difficulty), rect(65, 275, 650, 24), Font::Bold);
-    choice(canvas, {DifficultyBase, rect(65, 301, 321, 37), ControlRole::Radio,
-                   settings.difficulty == Difficulty::Random, DifficultyBase}, t(Text::Random));
-    choice(canvas, {DifficultyBase + 1, rect(396, 301, 321, 37), ControlRole::Radio,
-                   settings.difficulty == Difficulty::Ladder, DifficultyBase}, t(Text::Ladder));
+    difficultyChoices(canvas, settings.difficulty);
     const bool ladder = settings.difficulty == Difficulty::Ladder;
     if (ladder) {
         const auto help = validLadderCount ? std::wstring(t(Text::LadderDescription)) :
@@ -1149,20 +1161,23 @@ std::wstring App::ageBandLabel(const HearingFrequency& frequency) const {
 }
 
 void App::hearingSetup(Canvas& canvas) {
-    canvas.paragraph(t(Text::HearingSetupHelp), rect(65, 254, 652, 42), Font::Body);
-    canvas.label(t(Text::HearingFrequencies), rect(65, 300, 652, 26), Font::Bold);
+    canvas.label(t(Text::HearingSetupHelp), rect(65, 246, 650, 22), Font::Small, colors.muted);
+    difficultyChoices(canvas, settings.hearingDifficulty);
+    const auto difficultyHelp = settings.hearingDifficulty == Difficulty::Random ? Text::HearingRandomDescription : Text::HearingLadderDescription;
+    canvas.label(t(difficultyHelp), rect(65, 340, 650, 22), Font::Small, colors.muted);
+    canvas.label(t(Text::HearingFrequencies), rect(65, 365, 652, 24), Font::Bold);
     for (std::size_t i = 0; i < hearingFrequencies.size(); ++i) {
         const auto& frequency = hearingFrequencies[i];
         const int x = 65 + static_cast<int>(i % 4) * 165;
-        const int y = 331 + static_cast<int>(i / 4) * 54;
+        const int y = 391 + static_cast<int>(i / 4) * 48;
         const bool selected = (settings.hearingEnabled & (1U << i)) != 0;
         const auto detail = frequency.ageBandStart ? ageBandLabel(frequency) : std::wstring();
-        choice(canvas, {HearingFrequencyBase + static_cast<int>(i), rect(x, y, 157, 49), ControlRole::Checkbox, selected},
+        choice(canvas, {HearingFrequencyBase + static_cast<int>(i), rect(x, y, 157, 46), ControlRole::Checkbox, selected},
                frequencyLabel(frequency.hz), detail);
     }
-    canvas.paragraph(t(Text::HearingAgeHelp), rect(65, 506, 652, 38), Font::Small);
+    canvas.paragraph(t(Text::HearingAgeHelp), rect(65, 537, 652, 30), Font::Small);
     const auto volumeHelp = hearingError == AudioIssue::None ? Text::HearingVolumeHelp : audioMessage(hearingError);
-    canvas.paragraph(t(volumeHelp), rect(65, 548, 652, 43), Font::Small,
+    canvas.paragraph(t(volumeHelp), rect(65, 568, 652, 30), Font::Small,
                      hearingError == AudioIssue::None ? colors.muted : colors.errorColor);
     canvas.stroke(65, 600, 717, 600, colors.line);
     const auto perFrequency = HearingSession::trialsPerFrequency;
@@ -1225,6 +1240,7 @@ void App::hearingResults(Canvas& canvas) {
     std::wstring meta(t(Text::NoScores));
     if (hearing) {
         meta = t(Text::HearingRange);
+        meta.append(L"  /  ").append(t(hearing->difficulty == Difficulty::Random ? Text::Random : Text::Ladder));
         meta.append(L"  /  ").append(t(hearingActive && !hearing->complete() ? Text::InProgress : Text::Finished));
     }
     canvas.label(meta, rect(787, 174, 330, 26), Font::Small, colors.muted);
@@ -2003,7 +2019,7 @@ void App::start() {
     if (active || hearingActive || playingToneFrames || preparation.joinable() || nextEncoded) return;
     restartPending = false;
     if (settings.mode == Mode::HearingRange) {
-        hearing.emplace(settings.hearingEnabled, random);
+        hearing.emplace(settings.hearingDifficulty, settings.hearingEnabled, random);
         session.reset();
         hearingError = AudioIssue::None;
         hearingActive = true;
@@ -2423,8 +2439,9 @@ void App::click(int id) {
             const auto enabled = settings.hearingEnabled ^ (1U << (id - HearingFrequencyBase));
             if (enabled) { settings.hearingEnabled = enabled; save(); }
             else status = t(Text::HearingNoFrequency);
-        } else if (id >= DifficultyBase && id < DifficultyBase + 2 && !active) {
-            settings.difficulty = static_cast<Difficulty>(id - DifficultyBase);
+        } else if (id >= DifficultyBase && id < DifficultyBase + 2 && !active && !hearingActive) {
+            auto& difficulty = settings.mode == Mode::HearingRange ? settings.hearingDifficulty : settings.difficulty;
+            difficulty = static_cast<Difficulty>(id - DifficultyBase);
             save();
         } else if (id >= CodecBase && id < CodecBase + static_cast<int>(codecs.size()) && !active) {
             settings.codec = codecs[id - CodecBase];

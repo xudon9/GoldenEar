@@ -55,7 +55,8 @@ public:
         std::optional<int> response;
     };
 
-    HearingSession(unsigned enabled, std::mt19937_64& random) : random(random) {
+    HearingSession(Difficulty difficulty, unsigned enabled, std::mt19937_64& random)
+        : difficulty(difficulty), random(random) {
         enabled &= hearingFrequencyMask;
         if (!enabled) enabled = defaultHearingFrequencies;
         for (std::size_t i = 0; i < hearingFrequencies.size(); ++i) {
@@ -86,6 +87,8 @@ public:
         return true;
     }
 
+    const Difficulty difficulty;
+
 private:
     std::mt19937_64& random;
     std::vector<std::size_t> order;
@@ -94,8 +97,11 @@ private:
     unsigned answered = 0;
 
     void draw() {
-        const auto index = answered % order.size();
-        if (index == 0) std::shuffle(order.begin(), order.end(), random);
+        std::size_t index = answered / trialsPerFrequency;
+        if (difficulty == Difficulty::Random) {
+            index = answered % order.size();
+            if (index == 0) std::shuffle(order.begin(), order.end(), random);
+        }
         // Draw independently so the chance of guessing each count stays at 25% on every trial.
         trial = {order[index], std::uniform_int_distribution(0, maxHearingBeeps)(random), {}};
     }

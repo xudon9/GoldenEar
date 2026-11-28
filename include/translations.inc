@@ -39,6 +39,8 @@ GE_TEXT(HearingFrequencies, L"Test frequencies", L"测试频率", L"Frecuencias 
 GE_TEXT(HearingAgeYears, L"Ages {0}–{1}", L"{0}–{1} 岁", L"{0}–{1} años")
 GE_TEXT(HearingAgeReference, L"Typical upper limit for ages {0}–{1}", L"{0}–{1} 岁人群的典型听觉上限", L"Límite superior típico entre los {0} y {1} años")
 GE_TEXT(HearingSetupHelp, L"Each trial plays zero to three beeps. Choose the frequencies you want to test.", L"每题会播放零到三声提示音。请选择要测试的频率。", L"Cada ensayo reproduce de cero a tres pitidos. Elige las frecuencias que quieras probar.")
+GE_TEXT(HearingRandomDescription, L"Test each selected frequency once per round in shuffled order.", L"每轮按随机顺序测试一次所有已选频率。", L"Prueba cada frecuencia seleccionada una vez por ronda, en orden aleatorio.")
+GE_TEXT(HearingLadderDescription, L"Finish all trials at each frequency before moving to the next higher one.", L"完成当前频率的所有题目后，再测试下一个更高的频率。", L"Completa todos los ensayos de cada frecuencia antes de pasar a la siguiente más alta.")
 GE_TEXT(HearingAgeHelp, L"Age bands mark typical upper hearing limits in published research. Headphones and volume affect your results.", L"年龄段表示研究中各年龄段的典型听觉上限。耳机和音量会影响结果。", L"Las edades indican límites auditivos superiores típicos en estudios. Los auriculares y el volumen afectan al resultado.")
 GE_TEXT(HearingVolumeHelp, L"Start at low volume. Use the 1 kHz reference to set a comfortable level and keep it fixed during the test.", L"请从低音量开始。播放 1 kHz 参考音，将音量调到舒适水平，并在测试期间保持不变。", L"Empieza con el volumen bajo. Usa la referencia de 1 kHz para ajustarlo a un nivel cómodo y mantenlo durante la prueba.")
 GE_TEXT(HearingPlan, L"{0} trials per frequency · {1} total", L"每个频率 {0} 题 · 共 {1} 题", L"{0} ensayos por frecuencia · {1} en total")

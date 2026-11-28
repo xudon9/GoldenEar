@@ -197,7 +197,7 @@ void testEvidence() {
 
 void testHearingSession() {
     std::mt19937_64 random(57);
-    HearingSession session((1U << 2) | (1U << 9), random);
+    HearingSession session(Difficulty::Random, (1U << 2) | (1U << 9), random);
     require(session.frequencyCount() == 2 && session.includes(2) && session.includes(9) && !session.includes(0),
             "Hearing session must use only the selected frequencies");
     require(session.totalTrials() == 12 && !session.advance(), "An unanswered hearing trial must stay in place");
@@ -235,6 +235,26 @@ void testHearingSession() {
     varying.record(3, 2);
     require(varying.accuracy.correct == 5 && varying.falseAlarms == 0,
             "A wrong nonzero count is an error without a false alarm");
+}
+
+void testHearingLadder() {
+    std::mt19937_64 random(57);
+    constexpr std::array<std::size_t, 3> levels {2, 7, 10};
+    HearingSession session(Difficulty::Ladder, (1U << 2) | (1U << 7) | (1U << 10), random);
+    require(session.totalTrials() == levels.size() * HearingSession::trialsPerFrequency, "Ladder must budget six trials per frequency");
+    for (const auto frequency : levels) {
+        for (unsigned attempt = 0; attempt < HearingSession::trialsPerFrequency; ++attempt) {
+            const auto& trial = session.current();
+            require(trial.frequency == frequency && !trial.response && !session.advance(),
+                    "Ladder must test the enabled frequencies in ascending order and wait for each answer");
+            const auto wrongCount = (trial.beeps + 1) % (maxHearingBeeps + 1);
+            require(session.submit(wrongCount), "Ladder must count incorrect responses toward the quota");
+            require(session.advance() == !session.complete(), "Ladder must stop after the last enabled frequency");
+        }
+        require(session.results()[frequency].accuracy.total == HearingSession::trialsPerFrequency,
+                "Ladder must complete the trial quota for each frequency");
+    }
+    require(session.complete() && !session.advance() && !session.submit(0), "A finished hearing ladder must retain its final trial");
 }
 
 void testHearingAudio() {
@@ -651,6 +671,7 @@ int main(int argc, char** argv) {
             testSessions();
             testEvidence();
             testHearingSession();
+            testHearingLadder();
             testHearingAudio();
             testRender();
             testLoopRender();
