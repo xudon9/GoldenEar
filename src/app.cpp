@@ -1,6 +1,7 @@
 #include "audio.hpp"
 #include "i18n.hpp"
 #include "encoded_audio_cache.hpp"
+#include "hearing_session.hpp"
 #include "resource.h"
 
 #include <commdlg.h>
@@ -142,7 +143,7 @@ constexpr std::array<Text, KeyCount> shortcutNames {
     Text::ListenA, Text::ListenB, Text::ListenX, Text::ToggleAB, Text::PlayPause,
     Text::SeekBack, Text::SeekForward, Text::AnswerA, Text::AnswerB
 };
-constexpr std::array modeNames {Text::Abx, Text::Identify};
+constexpr std::array modeNames {Text::Abx, Text::Identify, Text::HearingRange};
 
 enum Control {
     Home = 1, Library, Preferences, Import, Start, Finish, Skip, ChooseSong, Next, Retry, Seek,
@@ -152,7 +153,8 @@ enum Control {
     ThemeBase = 80, LanguageBase = 90, RemoveBase = 100,
     RestartOnFinishOption = 110, ShuffleTracksOption, BackToSetup, ClearEncodedAudioCache, RandomSong, PickTrackBase = 120,
     ProfileBase = 140, CodecBase = 160, LadderTrialCount = 170, AccentColorButton, ResetAccentColor, OpenWaveforms,
-    CacheLimitEdit, ApplyCacheLimit
+    CacheLimitEdit, ApplyCacheLimit, HearingReference, HearingPlay, HearingYes, HearingNo, HearingNext,
+    HearingFrequencyBase = 190
 };
 
 enum class Panel { Main, Library, Preferences };
@@ -284,7 +286,7 @@ std::vector<BundledTrack> loadBundledTracks() {
 }
 
 struct Settings {
-    static constexpr auto currentVersion = "GoldenEar11";
+    static constexpr auto currentVersion = "GoldenEar12";
 
     std::vector<fs::path> tracks;
     std::array<int, KeyCount> keys = defaultKeys;
@@ -294,6 +296,7 @@ struct Settings {
     std::size_t cacheLimitMiB = EncodedAudioCache::defaultByteLimit / bytesPerMiB;
     Codec codec = Codec::Mp3;
     unsigned enabled = (1U << profiles.size()) - 1;
+    unsigned hearingEnabled = defaultHearingFrequencies;
     LanguageSetting language = LanguageSetting::Auto;
     ThemeSetting theme = ThemeSetting::System;
     std::optional<COLORREF> accentColor;
@@ -320,7 +323,8 @@ struct Settings {
         std::ifstream in(file);
         std::string version;
         if (!(in >> version)) return;
-        const bool hasCacheLimit = version == currentVersion;
+        const bool hasHearingRange = version == currentVersion;
+        const bool hasCacheLimit = hasHearingRange || version == "GoldenEar11";
         const bool hasNewShortcutDefaults = hasCacheLimit || version == "GoldenEar10";
         const bool hasAccent = hasNewShortcutDefaults || version == "GoldenEar9";
         const bool hasTrialsPerLevel = hasAccent || version == "GoldenEar8";
@@ -334,6 +338,7 @@ struct Settings {
         unsigned savedEnabled = 0;
         if (!(in >> savedMode >> savedDifficulty >> savedEnabled)) return;
         if (savedMode == 1 || savedMode == 2) mode = Mode::Identify; // Saved Preference mode becomes Identify Hi-Fi.
+        if (hasHearingRange && savedMode == static_cast<int>(Mode::HearingRange)) mode = Mode::HearingRange;
         if (savedDifficulty >= 0 && savedDifficulty <= 1) difficulty = static_cast<Difficulty>(savedDifficulty);
         for (const Codec candidate : codecs) {
             if (!hasCodecs && candidate != Codec::Mp3) break;
@@ -380,6 +385,11 @@ struct Settings {
             if (!(in >> savedLimit)) return;
             if (const auto limit = parseCacheLimit(std::string_view(savedLimit))) cacheLimitMiB = *limit;
         }
+        if (hasHearingRange) {
+            unsigned savedFrequencies = 0;
+            if (!(in >> savedFrequencies)) return;
+            if (savedFrequencies & hearingFrequencyMask) hearingEnabled = savedFrequencies & hearingFrequencyMask;
+        }
         auto savedKeys = keys;
         std::vector<int> read;
         for (auto& key : savedKeys) {
@@ -412,7 +422,7 @@ struct Settings {
             << ' ' << languageCode(language) << ' ' << includeBundled << ' ' << static_cast<int>(theme)
             << ' ' << (accentColor ? 1 : 0) << ' ' << static_cast<unsigned>(accentColor.value_or(0)) << ' ' << practice
             << ' ' << restartOnFinish << ' ' << shuffleTracks << ' ' << static_cast<int>(codec) << ' ' << trialsPerLevel
-            << ' ' << cacheLimitMiB << '\n';
+            << ' ' << cacheLimitMiB << ' ' << hearingEnabled << '\n';
         for (int key : keys) out << key << ' ';
         out << '\n';
         for (const auto& path : tracks) {
@@ -597,6 +607,11 @@ private:
     void setup(Canvas& canvas);
     void listening(Canvas& canvas);
     void results(Canvas& canvas);
+    void hearingSetup(Canvas& canvas);
+    void hearingListening(Canvas& canvas);
+    void hearingResults(Canvas& canvas);
+    std::wstring frequencyLabel(int hz) const;
+    std::wstring ageBandLabel(const HearingFrequency& frequency) const;
     void library(Canvas& canvas);
     void preferences(Canvas& canvas);
     void appearance(Canvas& canvas);
@@ -648,6 +663,9 @@ private:
     void prefetchNextAudio();
     void poll();
     void finish(bool restart);
+    void playHearing(bool reference = false);
+    void stopHearingPlayback();
+    void pollHearingPlayback();
     void selectTrack(std::size_t index);
     void choose(int side);
     void movePlayhead(long long frame);
@@ -670,6 +688,11 @@ private:
     Player player;
     std::mt19937_64 random {std::random_device{}()};
     std::optional<Session> session;
+    std::optional<HearingSession> hearing;
+    std::optional<std::size_t> playingToneFrames;
+    AudioIssue hearingError = AudioIssue::None;
+    bool hearingActive = false;
+    bool trialPlayed = false;
     fs::path lastTrack;
     Panel panel = Panel::Main;
     PreferencePage preferencePage = PreferencePage::Appearance;
@@ -953,9 +976,11 @@ void App::draw(Canvas& canvas) {
     if (panel == Panel::Main) {
         canvas.box(panelArea, colors.surface, colors.line, 17);
         canvas.box(rect(762, 110, 379, 574), colors.surface, colors.line, 17);
-        if (active) listening(canvas);
+        if (hearingActive) hearingListening(canvas);
+        else if (active) listening(canvas);
         else setup(canvas);
-        results(canvas);
+        if (hearing || (!session && settings.mode == Mode::HearingRange)) hearingResults(canvas);
+        else results(canvas);
     } else {
         // The secondary tabs share the existing panel layout, centered without the results column.
         const auto firstHit = hits.size();
@@ -972,11 +997,15 @@ void App::draw(Canvas& canvas) {
 }
 
 void App::setup(Canvas& canvas) {
-    canvas.label(t(session ? Text::AnotherSession : Text::ListeningTestSetup), rect(64, 127, 654, 46), Font::Hero);
+    canvas.label(t(session || hearing ? Text::AnotherSession : Text::ListeningTestSetup), rect(64, 127, 654, 46), Font::Hero);
     canvas.label(t(Text::TestType), rect(65, 181, 650, 24), Font::Bold);
     for (int i = 0; i < static_cast<int>(modeNames.size()); ++i) {
-        choice(canvas, {ModeBase + i, rect(65 + i * 331, 207, 321, 37), ControlRole::Radio,
+        choice(canvas, {ModeBase + i, rect(65 + i * 220, 207, 212, 37), ControlRole::Radio,
                        static_cast<int>(settings.mode) == i, ModeBase}, t(modeNames[i]));
+    }
+    if (settings.mode == Mode::HearingRange) {
+        hearingSetup(canvas);
+        return;
     }
     constexpr std::array descriptions {Text::AbxDescription, Text::IdentifyDescription};
     canvas.label(t(descriptions[static_cast<std::size_t>(settings.mode)]), rect(65, 246, 650, 22), Font::Small, colors.muted);
@@ -1097,6 +1126,139 @@ void App::results(Canvas& canvas) {
         if (!complete) {
             iconButton(canvas, BackToSetup, rect(787, settings.restartOnFinish ? 641 : 613, 330, settings.restartOnFinish ? 33 : 43),
                        ActionIcon::Back, t(Text::BackToSetup), Style::Quiet);
+        }
+    }
+}
+
+std::wstring App::frequencyLabel(int hz) const {
+    return hz < 1000 ? std::to_wstring(hz) + L" Hz" : locale.sampleRate(hz);
+}
+
+std::wstring App::ageBandLabel(const HearingFrequency& frequency) const {
+    if (frequency.ageBandStart == 0) return L"—";
+    return locale.format(Text::HearingAgeYears, frequency.ageBandStart, frequency.ageBandStart + 9);
+}
+
+void App::hearingSetup(Canvas& canvas) {
+    canvas.paragraph(t(Text::HearingSetupHelp), rect(65, 254, 652, 42), Font::Body);
+    canvas.label(t(Text::HearingFrequencies), rect(65, 300, 652, 26), Font::Bold);
+    for (std::size_t i = 0; i < hearingFrequencies.size(); ++i) {
+        const auto& frequency = hearingFrequencies[i];
+        const int x = 65 + static_cast<int>(i % 4) * 165;
+        const int y = 331 + static_cast<int>(i / 4) * 54;
+        const bool selected = (settings.hearingEnabled & (1U << i)) != 0;
+        const auto detail = frequency.ageBandStart ? ageBandLabel(frequency) : std::wstring();
+        choice(canvas, {HearingFrequencyBase + static_cast<int>(i), rect(x, y, 157, 49), ControlRole::Checkbox, selected},
+               frequencyLabel(frequency.hz), detail);
+    }
+    canvas.paragraph(t(Text::HearingAgeHelp), rect(65, 506, 652, 38), Font::Small);
+    const auto volumeHelp = hearingError == AudioIssue::None ? Text::HearingVolumeHelp : audioMessage(hearingError);
+    canvas.paragraph(t(volumeHelp), rect(65, 548, 652, 43), Font::Small,
+                     hearingError == AudioIssue::None ? colors.muted : colors.errorColor);
+    canvas.stroke(65, 600, 717, 600, colors.line);
+    const auto perFrequency = HearingSession::trialsPerFrequency;
+    canvas.label(locale.format(Text::HearingPlan, perFrequency, std::popcount(settings.hearingEnabled) * perFrequency),
+                 rect(65, 614, 230, 47), Font::Small, colors.muted);
+    button(canvas, HearingReference, rect(301, 614, 215, 47),
+           t(playingToneFrames ? Text::HearingPlaying : Text::HearingReference), Style::Quiet, !playingToneFrames, Font::Small);
+    iconButton(canvas, Start, rect(526, 614, 191, 47), ActionIcon::Play, t(Text::StartSession), Style::Primary,
+               !playingToneFrames && !preparation.joinable() && !nextEncoded);
+}
+
+void App::hearingListening(Canvas& canvas) {
+    const auto& s = *hearing;
+    const auto& trial = s.current();
+    const auto& frequency = hearingFrequencies[trial.frequency];
+    auto meta = locale.format(Text::HearingTrialOf, s.answers() + !trial.response, s.totalTrials());
+    canvas.label(meta, rect(66, 131, 650, 24), Font::Mono, colors.accent);
+    canvas.label(frequencyLabel(frequency.hz), rect(64, 156, 654, 66), Font::Sample);
+    if (frequency.ageBandStart) {
+        canvas.label(locale.format(Text::HearingAgeReference, frequency.ageBandStart, frequency.ageBandStart + 9),
+                     rect(67, 227, 650, 28), Font::Body, colors.muted);
+    }
+    canvas.stroke(66, 275, 718, 275, colors.line);
+
+    if (trial.response) {
+        const bool correct = *trial.response == trial.tonePresent;
+        canvas.label(t(correct ? Text::Correct : Text::Incorrect), rect(66, 298, 650, 39), Font::Title,
+                     correct ? colors.accent : colors.errorColor);
+        canvas.label(t(trial.tonePresent ? Text::HearingTonePresent : Text::HearingToneAbsent),
+                     rect(67, 344, 650, 27), Font::Body, colors.muted);
+        iconButton(canvas, s.complete() ? BackToSetup : HearingNext, rect(66, 414, 235, 46),
+                   s.complete() ? ActionIcon::Back : ActionIcon::Play,
+                   t(s.complete() ? Text::BackToSetup : Text::NextTrial), Style::Primary);
+        return;
+    }
+
+    canvas.label(t(Text::HearingQuestion), rect(66, 298, 650, 39), Font::Title);
+    const auto playbackLabel = playingToneFrames ? Text::HearingPlaying : hearingError != AudioIssue::None ? Text::Retry :
+        trialPlayed ? Text::HearingReplay : Text::HearingPlay;
+    iconButton(canvas, HearingPlay, rect(66, 355, 235, 46), ActionIcon::Play, t(playbackLabel), Style::Primary, !playingToneFrames);
+    if (hearingError != AudioIssue::None) {
+        canvas.paragraph(t(audioMessage(hearingError)), rect(67, 414, 650, 52), Font::Small, colors.errorColor);
+    }
+
+    const bool canAnswer = trialPlayed && !playingToneFrames;
+    for (const auto id : {HearingYes, HearingNo}) {
+        const bool yes = id == HearingYes;
+        std::wstring label(t(yes ? Text::HearingHeard : Text::HearingNotHeard));
+        label.append(L"  [").append(keyName(settings.keys[yes ? AnswerA : AnswerB], locale)).append(L"]");
+        button(canvas, id, rect(yes ? 66 : 306, 500, 225, 46), label, Style::Normal, canAnswer);
+    }
+}
+
+void App::hearingResults(Canvas& canvas) {
+    canvas.label(t(Text::SessionResults), rect(785, 132, 334, 37), Font::Title);
+    std::wstring meta(t(Text::NoScores));
+    if (hearing) {
+        meta = t(Text::HearingRange);
+        meta.append(L"  /  ").append(t(hearingActive && !hearing->complete() ? Text::InProgress : Text::Finished));
+    }
+    canvas.label(meta, rect(787, 174, 330, 26), Font::Small, colors.muted);
+    canvas.stroke(787, 215, 1116, 215, colors.line);
+    canvas.label(t(Text::HearingFrequencyColumn), rect(787, 218, 77, 25), Font::Small, colors.muted);
+    canvas.label(t(Text::HearingAgeColumn), rect(864, 218, 75, 25), Font::Small, colors.muted);
+    canvas.label(t(Text::HearingHitsColumn), rect(942, 218, 53, 25), Font::Small, colors.muted, DT_CENTER);
+    canvas.label(t(Text::HearingFalseAlarmsColumn), rect(993, 218, 68, 25), Font::Small, colors.muted, DT_CENTER);
+    canvas.label(t(Text::HearingPValueColumn), rect(1061, 218, 55, 25), Font::Small, colors.muted, DT_RIGHT);
+
+    int y = 245;
+    int highest = 0;
+    for (std::size_t i = 0; i < hearingFrequencies.size(); ++i) {
+        if (hearing ? !hearing->includes(i) : (settings.hearingEnabled & (1U << i)) == 0) continue;
+        const auto& frequency = hearingFrequencies[i];
+        const auto* score = hearing ? &hearing->results()[i] : nullptr;
+        const bool detected = score && score->detected(hearing->frequencyCount());
+        if (detected) highest = frequency.hz;
+        canvas.stroke(787, y, 1116, y, colors.line);
+        canvas.label(frequencyLabel(frequency.hz), rect(787, y, 76, 24), Font::Body,
+                     detected ? colors.accent : colors.textColor);
+        canvas.label(ageBandLabel(frequency), rect(864, y, 76, 24), Font::Small, colors.muted);
+        const auto fraction = [](unsigned count, unsigned total) {
+            return total ? std::to_wstring(count) + L"/" + std::to_wstring(total) : std::wstring(L"—");
+        };
+        canvas.label(score ? fraction(score->hits, score->tones) : L"—", rect(942, y, 53, 24), Font::Small, colors.textColor, DT_CENTER);
+        canvas.label(score ? fraction(score->falseAlarms, score->silentTrials()) : L"—", rect(993, y, 68, 24),
+                     Font::Small, colors.textColor, DT_CENTER);
+        const auto p = score && score->accuracy.total ? locale.pValue(score->accuracy.adjustedP(hearing->frequencyCount())) : L"—";
+        canvas.label(p, rect(1053, y, 63, 24), Font::Small, detected ? colors.accent : colors.textColor, DT_RIGHT);
+        y += 24;
+    }
+    canvas.stroke(787, y, 1116, y, colors.line);
+    if (hearing && hearing->answers()) {
+        const auto summary = highest ? locale.format(Text::HearingDetected, frequencyLabel(highest)) : std::wstring(t(Text::HearingNoDetection));
+        canvas.label(summary, rect(787, y + 4, 330, 24), Font::Bold, highest ? colors.accent : colors.muted);
+        y += 28;
+    }
+    canvas.paragraph(t(Text::HearingPHelp), rect(787, y + 6, 330, 55), Font::Small);
+    if (hearingActive) {
+        if (settings.restartOnFinish) {
+            button(canvas, Finish, rect(787, 615, 330, 32),
+                   t(hearing->complete() ? Text::RestartSession : Text::FinishAndRestart), Style::Quiet);
+        }
+        if (!hearing->complete()) {
+            const int backY = settings.restartOnFinish ? 647 : 623;
+            iconButton(canvas, BackToSetup, rect(787, backY, 330, 32), ActionIcon::Back, t(Text::BackToSetup), Style::Quiet);
         }
     }
 }
@@ -1817,8 +1979,18 @@ const fs::path& App::trackPath(std::size_t index) const {
 }
 
 void App::start() {
-    if (active || preparation.joinable() || nextEncoded) return;
+    if (active || hearingActive || playingToneFrames || preparation.joinable() || nextEncoded) return;
     restartPending = false;
+    if (settings.mode == Mode::HearingRange) {
+        hearing.emplace(settings.hearingEnabled, random);
+        session.reset();
+        hearingError = AudioIssue::None;
+        hearingActive = true;
+        trialPlayed = false;
+        focused = HearingPlay;
+        status.clear();
+        return;
+    }
     if (settings.difficulty == Difficulty::Ladder && !validLadderCount) return;
     const auto count = trackCount();
     if (!count) return;
@@ -1838,6 +2010,7 @@ void App::start() {
     }
     session.emplace(settings.mode, settings.difficulty, std::move(enabled), count, random, settings.practice,
                     settings.shuffleTracks, previousTrack, settings.trialsPerLevel);
+    hearing.reset();
     clip.reset();
     active = true;
     status.clear();
@@ -1936,6 +2109,7 @@ void App::prefetchNextAudio() {
 }
 
 void App::poll() {
+    pollHearingPlayback();
     std::optional<PreparedResult> result;
     {
         std::scoped_lock lock(resultMutex);
@@ -1981,6 +2155,15 @@ void App::poll() {
 }
 
 void App::finish(bool restart) {
+    if (hearingActive) {
+        stopHearingPlayback();
+        hearingActive = false;
+        hearingError = AudioIssue::None;
+        panel = Panel::Main;
+        focused = 0;
+        if (restart) start();
+        return;
+    }
     if (!active) return;
     closeWaveformWindow();
     lastTrack = trackPath(session->trial.track);
@@ -1998,6 +2181,51 @@ void App::finish(bool restart) {
     capturing = -1;
     panel = Panel::Main;
     focused = 0;
+}
+
+void App::playHearing(bool reference) {
+    if (playingToneFrames || panel != Panel::Main) return;
+    if (reference ? active || hearingActive || settings.mode != Mode::HearingRange : !hearingActive || hearing->current().response) return;
+    if (!reference) trialPlayed = false;
+    hearingError = AudioIssue::None;
+    if (!player.open()) {
+        hearingError = AudioIssue::OutputUnavailable;
+        return;
+    }
+    const int frequency = reference ? 1000 : hearingFrequencies[hearing->current().frequency].hz;
+    try {
+        const auto clip = prepareHearingTone(frequency, player.sampleRate());
+        if (!clip) {
+            hearingError = AudioIssue::OutputUnavailable;
+            return;
+        }
+        playingToneFrames = clip->frames();
+        player.load(clip, reference || hearing->current().tonePresent);
+        player.toggle();
+    } catch (const std::bad_alloc&) {
+        hearingError = AudioIssue::Memory;
+    }
+}
+
+void App::stopHearingPlayback() {
+    if (!playingToneFrames) return;
+    player.load(nullptr, 0);
+    playingToneFrames.reset();
+}
+
+void App::pollHearingPlayback() {
+    if (!playingToneFrames) return;
+    const auto state = player.state();
+    if (state.failed) {
+        hearingError = AudioIssue::OutputStopped;
+    } else if (!state.playing && state.position == *playingToneFrames) {
+        trialPlayed = hearingActive;
+        if (hearingActive && (focused == HearingPlay || focused == HearingNext)) focused = HearingYes;
+    } else {
+        return;
+    }
+    stopHearingPlayback();
+    dirty = true;
 }
 
 void App::selectTrack(std::size_t index) {
@@ -2049,6 +2277,7 @@ void App::click(int id) {
     switch (id) {
     case Home: panel = Panel::Main; capturing = -1; break;
     case ChooseSong: case Library:
+        stopHearingPlayback();
         if (panel != Panel::Library || id == ChooseSong) page = active ? session->trial.track / pageSize : 0;
         panel = Panel::Library;
         capturing = -1;
@@ -2057,6 +2286,7 @@ void App::click(int id) {
         if (active && session->trackCount > 1) selectTrack(session->randomOtherTrack());
         break;
     case Preferences:
+        stopHearingPlayback();
         panel = Panel::Preferences;
         capturing = -1;
         break;
@@ -2096,6 +2326,19 @@ void App::click(int id) {
     case Start: start(); break;
     case Finish: finish(settings.restartOnFinish); break;
     case BackToSetup: finish(false); break;
+    case HearingReference: playHearing(true); break;
+    case HearingPlay: playHearing(); break;
+    case HearingYes: case HearingNo:
+        if (hearingActive && trialPlayed && !playingToneFrames && hearing->submit(id == HearingYes)) {
+            focused = hearing->complete() ? BackToSetup : HearingNext;
+        }
+        break;
+    case HearingNext:
+        if (hearingActive && hearing->advance()) {
+            focused = HearingPlay;
+            playHearing();
+        }
+        break;
     case Retry: prepare(); break;
     case OpenWaveforms: openWaveformWindow(); break;
     case AccentColorButton: chooseAccentColor(); break;
@@ -2150,8 +2393,14 @@ void App::click(int id) {
             preferencePage = static_cast<PreferencePage>(id - PreferenceBase);
             capturing = -1;
         } else if (id >= ModeBase && id < ModeBase + static_cast<int>(modeNames.size()) && !active) {
+            stopHearingPlayback();
+            hearingError = AudioIssue::None;
             settings.mode = static_cast<Mode>(id - ModeBase);
             save();
+        } else if (id >= HearingFrequencyBase && id < HearingFrequencyBase + static_cast<int>(hearingFrequencies.size()) && !hearingActive) {
+            const auto enabled = settings.hearingEnabled ^ (1U << (id - HearingFrequencyBase));
+            if (enabled) { settings.hearingEnabled = enabled; save(); }
+            else status = t(Text::HearingNoFrequency);
         } else if (id >= DifficultyBase && id < DifficultyBase + 2 && !active) {
             settings.difficulty = static_cast<Difficulty>(id - DifficultyBase);
             save();
@@ -2270,7 +2519,15 @@ void App::key(int code, bool repeat) {
         click(focused);
         return;
     }
-    if (!active || panel != Panel::Main || ((GetKeyState(VK_CONTROL) | GetKeyState(VK_SHIFT)) & 0x8000)) return;
+    if (panel != Panel::Main || ((GetKeyState(VK_CONTROL) | GetKeyState(VK_SHIFT)) & 0x8000)) return;
+    if (hearingActive) {
+        if (repeat) return;
+        if (code == settings.keys[Play]) click(hearing->current().response ? HearingNext : HearingPlay);
+        if (code == settings.keys[AnswerA]) click(HearingYes);
+        if (code == settings.keys[AnswerB]) click(HearingNo);
+        return;
+    }
+    if (!active) return;
     constexpr std::array controls {SelectA, SelectB, SelectX, Toggle, PlayPause, Rewind, FastForward, SubmitA, SubmitB};
     for (std::size_t i = 0; i < settings.keys.size(); ++i) {
         if (settings.keys[i] == code && (!repeat || i == Back || i == Forward)) {
@@ -2285,7 +2542,8 @@ void App::paint() {
         if (!show && GetFocus() == edit) SetFocus(window);
         ShowWindow(edit, show ? SW_SHOWNA : SW_HIDE);
     };
-    setEditVisible(ladderCountEdit, panel == Panel::Main && !active && settings.difficulty == Difficulty::Ladder);
+    setEditVisible(ladderCountEdit, panel == Panel::Main && !active && settings.mode != Mode::HearingRange &&
+                   settings.difficulty == Difficulty::Ladder);
     setEditVisible(cacheLimitEdit, panel == Panel::Preferences && preferencePage == PreferencePage::Session);
     PAINTSTRUCT paintInfo {};
     HDC target = BeginPaint(window, &paintInfo);

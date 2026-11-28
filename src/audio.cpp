@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <numbers>
 #include <stdexcept>
 #include <string_view>
 #include <type_traits>
@@ -439,6 +440,28 @@ PreparedResult prepareAudio(EncodedAudioCache& cache, const fs::path& track, con
     } catch (const std::exception&) {
         return {{}, {AudioIssue::Io, {}}};
     }
+}
+
+std::shared_ptr<PreparedAudio> prepareHearingTone(int frequency, int sampleRate) {
+    if (sampleRate <= 0 || frequency <= 0 || frequency >= sampleRate / 2.0) return {};
+    auto audio = std::make_shared<PreparedAudio>();
+    const auto frames = static_cast<std::size_t>(sampleRate);
+    for (auto& source : audio->samples) source.resize(2 * frames);
+
+    // One second, including silence at each edge and a raised-cosine fade to avoid clicks.
+    const auto padding = frames * 15 / 100;
+    const auto fade = std::max<std::size_t>(1, frames * 3 / 100);
+    const auto toneFrames = frames - 2 * padding;
+    constexpr float peak = 0.05f; // About -26 dBFS peak.
+    const double phaseStep = 2 * std::numbers::pi * frequency / sampleRate;
+    for (std::size_t i = 0; i < toneFrames; ++i) {
+        const auto distance = std::min(i, toneFrames - 1 - i);
+        const double envelope = distance >= fade ? 1.0 : (1 - std::cos(std::numbers::pi * distance / fade)) / 2;
+        const auto sample = static_cast<float>(peak * envelope * std::sin(phaseStep * i));
+        const auto offset = 2 * (padding + i);
+        audio->samples[1][offset] = audio->samples[1][offset + 1] = sample;
+    }
+    return audio;
 }
 
 namespace {

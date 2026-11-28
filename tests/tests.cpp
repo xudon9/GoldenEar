@@ -1,6 +1,7 @@
 #include "audio.hpp"
 #include "i18n.hpp"
 #include "encoded_audio_cache.hpp"
+#include "hearing_session.hpp"
 
 #include <chrono>
 #include <cmath>
@@ -192,6 +193,65 @@ void testEvidence() {
     Score guessing;
     for (int i = 0; i < 100; ++i) guessing.record(i % 2 == 0);
     require(guessing.adjustedP(1) > 0.05, "Alternating outcomes should not show above-chance evidence");
+}
+
+void testHearingSession() {
+    std::mt19937_64 random(57);
+    HearingSession session((1U << 2) | (1U << 9), random);
+    require(session.frequencyCount() == 2 && session.includes(2) && session.includes(9) && !session.includes(0),
+            "Hearing session must use only the selected frequencies");
+    require(session.totalTrials() == 24 && !session.advance(), "An unanswered hearing trial must stay in place");
+    std::size_t previous = 0;
+    for (std::size_t i = 0; i < session.totalTrials(); ++i) {
+        const auto trial = session.current();
+        if (i % 2 == 1) require(previous != trial.frequency, "Each round must present every enabled frequency");
+        previous = trial.frequency;
+        const bool heard = trial.frequency == 2 ? trial.tonePresent : true;
+        require(!trial.response && session.submit(heard) && !session.submit(!heard), "A trial must accept only one response");
+        require(session.advance() == (i + 1 < session.totalTrials()), "Hearing session must stop at its trial quota");
+    }
+    require(session.complete() && session.answers() == 24, "A completed hearing session must retain its results");
+    const auto& detected = session.results()[2];
+    require(detected.accuracy.total == 12 && detected.tones > 0 && detected.silentTrials() > 0 &&
+            detected.hits == detected.tones && detected.falseAlarms == 0 && detected.detected(2),
+            "Correct tone and silence answers should confirm detection");
+    const auto& alwaysYes = session.results()[9];
+    require(alwaysYes.accuracy.total == 12 && alwaysYes.hits == alwaysYes.tones &&
+            alwaysYes.falseAlarms == alwaysYes.silentTrials() && !alwaysYes.detected(2),
+            "Reporting a tone on every trial must expose false alarms");
+
+    HearingScore noSilence;
+    for (unsigned i = 0; i < HearingSession::trialsPerFrequency; ++i) noSilence.record(true, true);
+    require(noSilence.accuracy.adjustedP(1) <= 0.05 && !noSilence.detected(1),
+            "Detection requires correctly identifying both tones and silence");
+}
+
+void testHearingAudio() {
+    require(!prepareHearingTone(22050, 44100) && !prepareHearingTone(0, 48000) && !prepareHearingTone(1000, 0),
+            "Invalid or Nyquist frequencies must be rejected");
+    for (const int rate : {44100, 48000, 96000}) {
+        constexpr int frequency = 17900;
+        const auto audio = prepareHearingTone(frequency, rate);
+        require(audio && audio->frames() == static_cast<std::size_t>(rate) && audio->samples[0].size() == audio->samples[1].size(),
+                "Tone and silence paths must have identical one-second durations");
+        std::vector<float> rendered(audio->samples[0].size());
+        float blend = 0;
+        renderAudio(*audio, 0, rendered.data(), audio->frames(), 0, blend, rate);
+        require(std::all_of(rendered.begin(), rendered.end(), [](float sample) { return sample == 0; }),
+                "A silent trial must send only zero samples");
+        blend = 1;
+        renderAudio(*audio, 0, rendered.data(), audio->frames(), 1, blend, rate);
+        const int padding = rate * 15 / 100;
+        require(rendered.front() == 0 && rendered.back() == 0 && rendered[padding * 2] == 0 &&
+                rendered[(rate - padding - 1) * 2] == 0 && std::abs(rendered[(padding + 1) * 2]) < 0.001f &&
+                std::all_of(rendered.begin(), rendered.end(), [](float sample) { return std::abs(sample) <= 0.05f; }),
+                "Tone must be padded, faded and limited to the intended peak");
+        for (int frame = rate / 4; frame < rate / 4 + 32; ++frame) {
+            const double expected = 0.05 * std::sin(2 * std::numbers::pi * frequency * (frame - padding) / rate);
+            require(std::abs(rendered[2 * frame] - expected) < 1e-7 && rendered[2 * frame] == rendered[2 * frame + 1],
+                    "Steady-state samples must contain the requested frequency in both channels");
+        }
+    }
 }
 
 void testRender() {
@@ -569,6 +629,8 @@ int main(int argc, char** argv) {
             testLanguages();
             testSessions();
             testEvidence();
+            testHearingSession();
+            testHearingAudio();
             testRender();
             testLoopRender();
             testEncodedAudioCache();

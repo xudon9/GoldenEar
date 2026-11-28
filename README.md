@@ -1,6 +1,6 @@
 # Golden Ear
 
-Golden Ear is a native Windows application for blind listening tests. Use the bundled lossless recordings or import FLAC or WAV tracks, choose ABX or Identify Hi-Fi, and compare the source with MP3, AAC, LDAC, aptX HD, or SBC. [Product requirements](PRD.md)
+Golden Ear is a native Windows application for blind listening tests. Use ABX or Identify Hi-Fi to compare lossless recordings with MP3, AAC, LDAC, aptX HD, or SBC. Use Hearing Range to test which frequencies you can detect on your current audio setup. [Product requirements](PRD.md)
 
 ## Build and run
 
@@ -31,6 +31,16 @@ The build copies the recordings and their credits to `tracks` and the LDAC licen
 Consecutive trials with the same track, codec, and bitrate reuse the decoded audio in memory. Golden Ear caches up to 128 MiB of compressed audio by default, evicting the least recently used entries. Change the limit in **Preferences → Session → Audio cache limit**. Lowering the limit frees space immediately, and setting it to 0 disables caching and background encoding. When caching is enabled, returning to a cached track and preset skips encoding, and the next trial’s audio is fetched or encoded in the background while you listen. **Clear audio cache** frees the memory used by saved conversions.
 
 For a guided comparison, turn on **Practice mode** before starting a session. Each sample shows **Lossless source** or its codec and preset, including X in ABX. Practice results show how many questions you answered at each quality.
+
+## Hearing Range
+
+Choose **Hearing Range** on **Home**, then select the frequencies you want to test. Start at low volume and use **Play 1 kHz reference** to set a comfortable listening level. Keep the same volume and output device throughout the test.
+
+Each selected frequency gets 12 trials. Every trial independently has a 50% chance of containing a tone. Once the one-second clip ends, choose **I heard it** or **I didn’t hear it**. If you replay the trial, you hear the same clip. The usual Play and Answer A/B shortcuts work here too. With default bindings, use Space to play or advance, U for heard, and I for didn’t hear.
+
+Results show hits out of tone trials, false alarms out of silent trials, and an anytime-valid p-value adjusted across all selected frequencies. A frequency counts as detected at adjusted p ≤ 0.05 when you have correctly identified at least one tone and one silent trial at that frequency.
+
+The age labels are published estimates of typical upper frequency limits for age groups. For example, 16.7 kHz is the reference for ages 30–39. The test measures audibility at a single playback level through your own equipment, so the labels provide population context and the result describes your listening setup. [Lawton, HSE report CRR 343/2001, Table 15](https://eprints.soton.ac.uk/10750/) · [UK Health Protection Agency, Table 2.5](https://assets.publishing.service.gov.uk/media/5a7dfba8ed915d74e33ef48e/RCE-14_for_web_with_security.pdf)
 
 ## Bluetooth presets
 
