@@ -2,6 +2,10 @@
 
 #include "session.hpp"
 
+#include <bit>
+
+inline constexpr int maxHearingBeeps = 3;
+
 struct HearingFrequency {
     int hz;
     int ageBandStart = 0;
@@ -22,33 +26,33 @@ inline constexpr unsigned defaultHearingFrequencies = [] {
 }();
 
 struct HearingScore {
-    Score accuracy;
-    unsigned tones = 0;
-    unsigned hits = 0;
+    ChoiceScore<maxHearingBeeps + 1> accuracy;
+    unsigned silentTrials = 0;
     unsigned falseAlarms = 0;
+    unsigned correctCounts = 0;
 
-    void record(bool tonePresent, bool heard) {
-        tones += tonePresent;
-        hits += tonePresent && heard;
-        falseAlarms += !tonePresent && heard;
-        accuracy.record(tonePresent == heard);
+    void record(int beeps, int response) {
+        const bool correct = beeps == response;
+        silentTrials += beeps == 0;
+        falseAlarms += beeps == 0 && !correct;
+        if (correct) correctCounts |= 1U << beeps;
+        accuracy.record(correct);
     }
 
-    unsigned silentTrials() const { return accuracy.total - tones; }
-
     bool detected(std::size_t familySize) const {
-        return hits > 0 && silentTrials() > falseAlarms && accuracy.adjustedP(familySize) <= 0.05;
+        // Correctly distinguishing two counts rules out a single repeated answer, even without a silent trial.
+        return std::popcount(correctCounts) >= 2 && accuracy.adjustedP(familySize) <= 0.05;
     }
 };
 
 class HearingSession {
 public:
-    static constexpr unsigned trialsPerFrequency = 12;
+    static constexpr unsigned trialsPerFrequency = 6;
 
     struct Trial {
         std::size_t frequency;
-        bool tonePresent;
-        std::optional<bool> response;
+        int beeps;
+        std::optional<int> response;
     };
 
     HearingSession(unsigned enabled, std::mt19937_64& random) : random(random) {
@@ -68,10 +72,10 @@ public:
     unsigned answers() const { return answered; }
     bool complete() const { return answered == totalTrials(); }
 
-    bool submit(bool heard) {
-        if (trial.response) return false;
-        trial.response = heard;
-        scores[trial.frequency].record(trial.tonePresent, heard);
+    bool submit(int response) {
+        if (trial.response || response < 0 || response > maxHearingBeeps) return false;
+        trial.response = response;
+        scores[trial.frequency].record(trial.beeps, response);
         ++answered;
         return true;
     }
@@ -92,7 +96,7 @@ private:
     void draw() {
         const auto index = answered % order.size();
         if (index == 0) std::shuffle(order.begin(), order.end(), random);
-        // Draw independently so previous answers never reveal the remaining tone/silence ratio.
-        trial = {order[index], std::bernoulli_distribution(0.5)(random), {}};
+        // Draw independently so the chance of guessing each count stays at 25% on every trial.
+        trial = {order[index], std::uniform_int_distribution(0, maxHearingBeeps)(random), {}};
     }
 };

@@ -1,5 +1,6 @@
 #include "audio.hpp"
 #include "encoded_audio_cache.hpp"
+#include "hearing_session.hpp"
 
 #include <ldacBT.h>
 #include <ldacdec.h>
@@ -442,24 +443,29 @@ PreparedResult prepareAudio(EncodedAudioCache& cache, const fs::path& track, con
     }
 }
 
-std::shared_ptr<PreparedAudio> prepareHearingTone(int frequency, int sampleRate) {
-    if (sampleRate <= 0 || frequency <= 0 || frequency >= sampleRate / 2.0) return {};
+std::shared_ptr<PreparedAudio> prepareHearingBeeps(int frequency, int sampleRate, int beeps) {
+    if (frequency <= 0 || frequency >= sampleRate / 2.0 || beeps < 0 || beeps > maxHearingBeeps) return {};
     auto audio = std::make_shared<PreparedAudio>();
-    const auto frames = static_cast<std::size_t>(sampleRate);
+    const auto framesAt = [rate = static_cast<std::size_t>(sampleRate)](unsigned milliseconds) {
+        return rate * milliseconds / 1000;
+    };
+    const auto frames = framesAt(1200);
     for (auto& source : audio->samples) source.resize(2 * frames);
 
-    // One second, including silence at each edge and a raised-cosine fade to avoid clicks.
-    const auto padding = frames * 15 / 100;
-    const auto fade = std::max<std::size_t>(1, frames * 3 / 100);
-    const auto toneFrames = frames - 2 * padding;
+    // Each beep has the same length, level, and raised-cosine fades. Unused slots stay silent.
+    const auto fade = std::max<std::size_t>(1, framesAt(25));
+    const auto beepFrames = framesAt(200);
     constexpr float peak = 0.05f; // About -26 dBFS peak.
     const double phaseStep = 2 * std::numbers::pi * frequency / sampleRate;
-    for (std::size_t i = 0; i < toneFrames; ++i) {
-        const auto distance = std::min(i, toneFrames - 1 - i);
-        const double envelope = distance >= fade ? 1.0 : (1 - std::cos(std::numbers::pi * distance / fade)) / 2;
-        const auto sample = static_cast<float>(peak * envelope * std::sin(phaseStep * i));
-        const auto offset = 2 * (padding + i);
-        audio->samples[1][offset] = audio->samples[1][offset + 1] = sample;
+    for (int beep = 0; beep < beeps; ++beep) {
+        const auto start = framesAt(150 + 350 * beep);
+        for (std::size_t i = 0; i < beepFrames; ++i) {
+            const auto distance = std::min(i, beepFrames - 1 - i);
+            const double envelope = distance >= fade ? 1.0 : (1 - std::cos(std::numbers::pi * distance / fade)) / 2;
+            const auto sample = static_cast<float>(peak * envelope * std::sin(phaseStep * i));
+            const auto offset = 2 * (start + i);
+            audio->samples[1][offset] = audio->samples[1][offset + 1] = sample;
+        }
     }
     return audio;
 }

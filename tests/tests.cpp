@@ -200,56 +200,77 @@ void testHearingSession() {
     HearingSession session((1U << 2) | (1U << 9), random);
     require(session.frequencyCount() == 2 && session.includes(2) && session.includes(9) && !session.includes(0),
             "Hearing session must use only the selected frequencies");
-    require(session.totalTrials() == 24 && !session.advance(), "An unanswered hearing trial must stay in place");
+    require(session.totalTrials() == 12 && !session.advance(), "An unanswered hearing trial must stay in place");
+    require(!session.submit(-1) && !session.submit(maxHearingBeeps + 1), "Out-of-range answers must be rejected");
     std::size_t previous = 0;
+    std::array<unsigned, hearingFrequencies.size()> silentTrials {};
+    unsigned correctGuesses = 0;
     for (std::size_t i = 0; i < session.totalTrials(); ++i) {
         const auto trial = session.current();
         if (i % 2 == 1) require(previous != trial.frequency, "Each round must present every enabled frequency");
         previous = trial.frequency;
-        const bool heard = trial.frequency == 2 ? trial.tonePresent : true;
-        require(!trial.response && session.submit(heard) && !session.submit(!heard), "A trial must accept only one response");
+        require(trial.beeps >= 0 && trial.beeps <= maxHearingBeeps, "The draw must produce zero to three beeps");
+        silentTrials[trial.frequency] += trial.beeps == 0;
+        const int answer = trial.frequency == 2 ? trial.beeps : 1;
+        correctGuesses += trial.frequency == 9 && trial.beeps == answer;
+        require(!trial.response && session.submit(answer) && session.current().response == answer && !session.submit(0),
+                "A trial must accept and retain only one response, including zero");
         require(session.advance() == (i + 1 < session.totalTrials()), "Hearing session must stop at its trial quota");
     }
-    require(session.complete() && session.answers() == 24, "A completed hearing session must retain its results");
-    const auto& detected = session.results()[2];
-    require(detected.accuracy.total == 12 && detected.tones > 0 && detected.silentTrials() > 0 &&
-            detected.hits == detected.tones && detected.falseAlarms == 0 && detected.detected(2),
-            "Correct tone and silence answers should confirm detection");
-    const auto& alwaysYes = session.results()[9];
-    require(alwaysYes.accuracy.total == 12 && alwaysYes.hits == alwaysYes.tones &&
-            alwaysYes.falseAlarms == alwaysYes.silentTrials() && !alwaysYes.detected(2),
-            "Reporting a tone on every trial must expose false alarms");
+    require(session.complete() && session.answers() == 12, "A completed hearing session must retain its results");
+    const auto& exact = session.results()[2];
+    require(exact.accuracy.total == 6 && exact.accuracy.correct == 6 && exact.silentTrials == silentTrials[2] && exact.falseAlarms == 0,
+            "Exact answers must be tallied by frequency");
+    const auto& alwaysOne = session.results()[9];
+    require(alwaysOne.accuracy.total == 6 && alwaysOne.accuracy.correct == correctGuesses &&
+            alwaysOne.falseAlarms == silentTrials[9] && !alwaysOne.detected(2),
+            "Reporting one beep on every trial must expose false alarms and cannot confirm detection");
 
-    HearingScore noSilence;
-    for (unsigned i = 0; i < HearingSession::trialsPerFrequency; ++i) noSilence.record(true, true);
-    require(noSilence.accuracy.adjustedP(1) <= 0.05 && !noSilence.detected(1),
-            "Detection requires correctly identifying both tones and silence");
+    HearingScore varying;
+    varying.record(1, 1);
+    require(std::abs(varying.accuracy.adjustedP(1) - 5.0 / (2.40 + 2.80 + 3.20 + 3.60 + 3.96)) < 1e-12,
+            "Beep counts must use a 25 percent chance baseline");
+    for (const int beeps : {2, 3, 1, 2}) varying.record(beeps, beeps);
+    require(varying.detected(hearingFrequencies.size()), "Five exact answers across distinct counts should beat corrected chance");
+    varying.record(3, 2);
+    require(varying.accuracy.correct == 5 && varying.falseAlarms == 0,
+            "A wrong nonzero count is an error without a false alarm");
 }
 
 void testHearingAudio() {
-    require(!prepareHearingTone(22050, 44100) && !prepareHearingTone(0, 48000) && !prepareHearingTone(1000, 0),
-            "Invalid or Nyquist frequencies must be rejected");
+    require(!prepareHearingBeeps(22050, 44100, 1) && !prepareHearingBeeps(0, 48000, 1) &&
+            !prepareHearingBeeps(1000, 0, 1) && !prepareHearingBeeps(1000, 48000, -1) &&
+            !prepareHearingBeeps(1000, 48000, maxHearingBeeps + 1), "Invalid frequencies, rates and counts must be rejected");
+    const auto isSilent = [](float sample) { return sample == 0; };
     for (const int rate : {44100, 48000, 96000}) {
         constexpr int frequency = 17900;
-        const auto audio = prepareHearingTone(frequency, rate);
-        require(audio && audio->frames() == static_cast<std::size_t>(rate) && audio->samples[0].size() == audio->samples[1].size(),
-                "Tone and silence paths must have identical one-second durations");
-        std::vector<float> rendered(audio->samples[0].size());
-        float blend = 0;
-        renderAudio(*audio, 0, rendered.data(), audio->frames(), 0, blend, rate);
-        require(std::all_of(rendered.begin(), rendered.end(), [](float sample) { return sample == 0; }),
-                "A silent trial must send only zero samples");
-        blend = 1;
-        renderAudio(*audio, 0, rendered.data(), audio->frames(), 1, blend, rate);
-        const int padding = rate * 15 / 100;
-        require(rendered.front() == 0 && rendered.back() == 0 && rendered[padding * 2] == 0 &&
-                rendered[(rate - padding - 1) * 2] == 0 && std::abs(rendered[(padding + 1) * 2]) < 0.001f &&
-                std::all_of(rendered.begin(), rendered.end(), [](float sample) { return std::abs(sample) <= 0.05f; }),
-                "Tone must be padded, faded and limited to the intended peak");
-        for (int frame = rate / 4; frame < rate / 4 + 32; ++frame) {
-            const double expected = 0.05 * std::sin(2 * std::numbers::pi * frequency * (frame - padding) / rate);
-            require(std::abs(rendered[2 * frame] - expected) < 1e-7 && rendered[2 * frame] == rendered[2 * frame + 1],
-                    "Steady-state samples must contain the requested frequency in both channels");
+        for (int count = 0; count <= maxHearingBeeps; ++count) {
+            const auto audio = prepareHearingBeeps(frequency, rate, count);
+            require(audio && audio->frames() == static_cast<std::size_t>(rate * 6 / 5) &&
+                    audio->samples[0].size() == audio->samples[1].size(), "All trials must have identical 1.2-second durations");
+            std::vector<float> rendered(audio->samples[1].size());
+            float blend = 1;
+            renderAudio(*audio, 0, rendered.data(), audio->frames(), 1, blend, rate);
+            auto previousEnd = rendered.cbegin();
+            for (int slot = 0; slot < maxHearingBeeps; ++slot) {
+                const auto start = rendered.cbegin() + 2 * (rate * (150 + slot * 350) / 1000);
+                const auto end = start + 2 * (rate / 5);
+                require(std::all_of(previousEnd, start, isSilent), "The intervals before and between beeps must be silent");
+                if (slot < count) {
+                    require(*start == 0 && end[-1] == 0 && std::abs(start[2]) < 0.001f &&
+                            std::all_of(start, end, [](float sample) { return std::abs(sample) <= 0.05f; }),
+                            "Each beep must be faded and limited to the intended peak");
+                    for (int frame = rate / 20; frame < rate / 20 + 32; ++frame) {
+                        const double expected = 0.05 * std::sin(2 * std::numbers::pi * frequency * frame / rate);
+                        require(std::abs(start[2 * frame] - expected) < 1e-7 && start[2 * frame] == start[2 * frame + 1],
+                                "Each beep must play the requested frequency in both channels");
+                    }
+                } else {
+                    require(std::all_of(start, end, isSilent), "Unused slots must be completely silent");
+                }
+                previousEnd = end;
+            }
+            require(std::all_of(previousEnd, rendered.cend(), isSilent), "Each trial must end with silence");
         }
     }
 }

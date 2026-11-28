@@ -139,6 +139,7 @@ struct WaveformLayout {
 
 enum Shortcut { HearA, HearB, HearX, ToggleAB, Play, Back, Forward, AnswerA, AnswerB, KeyCount };
 constexpr std::array<int, KeyCount> defaultKeys {'J', 'K', 'L', VK_OEM_1, VK_SPACE, VK_OEM_COMMA, VK_OEM_PERIOD, 'U', 'I'};
+constexpr std::array<int, maxHearingBeeps + 1> hearingAnswerKeys {'J', 'K', 'L', VK_OEM_1};
 constexpr std::array<Text, KeyCount> shortcutNames {
     Text::ListenA, Text::ListenB, Text::ListenX, Text::ToggleAB, Text::PlayPause,
     Text::SeekBack, Text::SeekForward, Text::AnswerA, Text::AnswerB
@@ -153,7 +154,7 @@ enum Control {
     ThemeBase = 80, LanguageBase = 90, RemoveBase = 100,
     RestartOnFinishOption = 110, ShuffleTracksOption, BackToSetup, ClearEncodedAudioCache, RandomSong, PickTrackBase = 120,
     ProfileBase = 140, CodecBase = 160, LadderTrialCount = 170, AccentColorButton, ResetAccentColor, OpenWaveforms,
-    CacheLimitEdit, ApplyCacheLimit, HearingReference, HearingPlay, HearingYes, HearingNo, HearingNext,
+    CacheLimitEdit, ApplyCacheLimit, HearingReference, HearingPlay, HearingZero, HearingOne, HearingTwo, HearingThree, HearingNext,
     HearingFrequencyBase = 190
 };
 
@@ -571,6 +572,14 @@ public:
         SetTextColor(dc, color.value_or(colors.textColor));
         DrawTextW(dc, value.data(), static_cast<int>(value.size()), &area,
                   align | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+    }
+
+    void keycap(std::wstring_view key, int right, int top, bool highlighted, COLORREF border) const {
+        const int keyWidth = std::clamp(textWidth(key, Font::Small) + 12, 30, 80);
+        const int left = right - keyWidth;
+        box(rect(left, top, keyWidth, 24), highlighted ? colors.selected : colors.surface, border, 6);
+        label(key, rect(left + 3, top, keyWidth - 6, 23), Font::Small,
+              highlighted ? colors.selectedText : colors.muted, DT_CENTER);
     }
 
     void paragraph(std::wstring_view value, RECT area, Font font, std::optional<COLORREF> color = {}) const {
@@ -1179,11 +1188,12 @@ void App::hearingListening(Canvas& canvas) {
     canvas.stroke(66, 275, 718, 275, colors.line);
 
     if (trial.response) {
-        const bool correct = *trial.response == trial.tonePresent;
+        const bool correct = *trial.response == trial.beeps;
         canvas.label(t(correct ? Text::Correct : Text::Incorrect), rect(66, 298, 650, 39), Font::Title,
                      correct ? colors.accent : colors.errorColor);
-        canvas.label(t(trial.tonePresent ? Text::HearingTonePresent : Text::HearingToneAbsent),
-                     rect(67, 344, 650, 27), Font::Body, colors.muted);
+        const auto feedback = trial.beeps == 0 ? Text::HearingToneAbsent :
+            trial.beeps == 1 ? Text::HearingOnePlayed : Text::HearingBeepsPlayed;
+        canvas.label(locale.format(feedback, trial.beeps), rect(67, 344, 650, 27), Font::Body, colors.muted);
         iconButton(canvas, s.complete() ? BackToSetup : HearingNext, rect(66, 414, 235, 46),
                    s.complete() ? ActionIcon::Back : ActionIcon::Play,
                    t(s.complete() ? Text::BackToSetup : Text::NextTrial), Style::Primary);
@@ -1199,11 +1209,14 @@ void App::hearingListening(Canvas& canvas) {
     }
 
     const bool canAnswer = trialPlayed && !playingToneFrames;
-    for (const auto id : {HearingYes, HearingNo}) {
-        const bool yes = id == HearingYes;
-        std::wstring label(t(yes ? Text::HearingHeard : Text::HearingNotHeard));
-        label.append(L"  [").append(keyName(settings.keys[yes ? AnswerA : AnswerB], locale)).append(L"]");
-        button(canvas, id, rect(yes ? 66 : 306, 500, 225, 46), label, Style::Normal, canAnswer);
+    for (int count = 0; count <= maxHearingBeeps; ++count) {
+        const int id = HearingZero + count;
+        const auto area = rect(66 + 165 * count, 500, 156, 45);
+        const auto label = count == 0 ? Text::HearingNoSound : count == 1 ? Text::HearingOneBeep : Text::HearingBeepCount;
+        const auto ink = buttonFace(canvas, id, area, Style::Normal, canAnswer);
+        canvas.label(locale.format(label, count), rect(area.left + 18, area.top, 88, 45), Font::Bold, ink);
+        const auto border = canAnswer && focused == id ? colors.textColor : colors.line;
+        canvas.keycap(keyName(hearingAnswerKeys[count], locale), area.right - 14, area.top + 10, false, border);
     }
 }
 
@@ -1218,8 +1231,8 @@ void App::hearingResults(Canvas& canvas) {
     canvas.stroke(787, 215, 1116, 215, colors.line);
     canvas.label(t(Text::HearingFrequencyColumn), rect(787, 218, 77, 25), Font::Small, colors.muted);
     canvas.label(t(Text::HearingAgeColumn), rect(864, 218, 75, 25), Font::Small, colors.muted);
-    canvas.label(t(Text::HearingHitsColumn), rect(942, 218, 53, 25), Font::Small, colors.muted, DT_CENTER);
-    canvas.label(t(Text::HearingFalseAlarmsColumn), rect(993, 218, 68, 25), Font::Small, colors.muted, DT_CENTER);
+    canvas.label(t(Text::CorrectColumn), rect(939, 218, 62, 25), Font::Small, colors.muted, DT_CENTER);
+    canvas.label(t(Text::HearingFalseAlarmsColumn), rect(1001, 218, 60, 25), Font::Small, colors.muted, DT_CENTER);
     canvas.label(t(Text::HearingPValueColumn), rect(1061, 218, 55, 25), Font::Small, colors.muted, DT_RIGHT);
 
     int y = 245;
@@ -1237,8 +1250,9 @@ void App::hearingResults(Canvas& canvas) {
         const auto fraction = [](unsigned count, unsigned total) {
             return total ? std::to_wstring(count) + L"/" + std::to_wstring(total) : std::wstring(L"—");
         };
-        canvas.label(score ? fraction(score->hits, score->tones) : L"—", rect(942, y, 53, 24), Font::Small, colors.textColor, DT_CENTER);
-        canvas.label(score ? fraction(score->falseAlarms, score->silentTrials()) : L"—", rect(993, y, 68, 24),
+        canvas.label(score ? fraction(score->accuracy.correct, score->accuracy.total) : L"—", rect(939, y, 62, 24),
+                     Font::Small, colors.textColor, DT_CENTER);
+        canvas.label(score ? fraction(score->falseAlarms, score->silentTrials) : L"—", rect(1001, y, 60, 24),
                      Font::Small, colors.textColor, DT_CENTER);
         const auto p = score && score->accuracy.total ? locale.pValue(score->accuracy.adjustedP(hearing->frequencyCount())) : L"—";
         canvas.label(p, rect(1053, y, 63, 24), Font::Small, detected ? colors.accent : colors.textColor, DT_RIGHT);
@@ -1779,8 +1793,15 @@ void App::listening(Canvas& canvas) {
     if (error) {
         button(canvas, Retry, rect(66, 617, 285, 45), t(Text::Retry), Style::Primary, idle);
     } else {
-        button(canvas, SubmitA, rect(66, 617, 138, 45), L"A  /  " + keyName(settings.keys[AnswerA], locale), Style::Selected, audio != nullptr);
-        button(canvas, SubmitB, rect(213, 617, 138, 45), L"B  /  " + keyName(settings.keys[AnswerB], locale), Style::Selected, audio != nullptr);
+        const bool enabled = audio != nullptr;
+        for (int side = 0; side < 2; ++side) {
+            const int id = SubmitA + side;
+            const auto area = rect(66 + 147 * side, 617, 138, 45);
+            const auto ink = buttonFace(canvas, id, area, Style::Normal, enabled);
+            canvas.label(std::wstring(1, sideName(side)), rect(area.left + 18, area.top, 24, 45), Font::Bold, ink);
+            const auto border = enabled && focused == id ? colors.textColor : colors.line;
+            canvas.keycap(keyName(settings.keys[AnswerA + side], locale), area.right - 14, area.top + 10, false, border);
+        }
     }
     button(canvas, Skip, rect(618, 617, 100, 45), t(Text::Skip), Style::Quiet, idle);
 }
@@ -2193,14 +2214,15 @@ void App::playHearing(bool reference) {
         return;
     }
     const int frequency = reference ? 1000 : hearingFrequencies[hearing->current().frequency].hz;
+    const int beeps = reference ? 1 : hearing->current().beeps;
     try {
-        const auto clip = prepareHearingTone(frequency, player.sampleRate());
+        const auto clip = prepareHearingBeeps(frequency, player.sampleRate(), beeps);
         if (!clip) {
             hearingError = AudioIssue::OutputUnavailable;
             return;
         }
         playingToneFrames = clip->frames();
-        player.load(clip, reference || hearing->current().tonePresent);
+        player.load(clip, 1);
         player.toggle();
     } catch (const std::bad_alloc&) {
         hearingError = AudioIssue::Memory;
@@ -2220,7 +2242,7 @@ void App::pollHearingPlayback() {
         hearingError = AudioIssue::OutputStopped;
     } else if (!state.playing && state.position == *playingToneFrames) {
         trialPlayed = hearingActive;
-        if (hearingActive && (focused == HearingPlay || focused == HearingNext)) focused = HearingYes;
+        if (hearingActive && (focused == HearingPlay || focused == HearingNext)) focused = HearingZero;
     } else {
         return;
     }
@@ -2328,8 +2350,8 @@ void App::click(int id) {
     case BackToSetup: finish(false); break;
     case HearingReference: playHearing(true); break;
     case HearingPlay: playHearing(); break;
-    case HearingYes: case HearingNo:
-        if (hearingActive && trialPlayed && !playingToneFrames && hearing->submit(id == HearingYes)) {
+    case HearingZero: case HearingOne: case HearingTwo: case HearingThree:
+        if (hearingActive && trialPlayed && !playingToneFrames && hearing->submit(id - HearingZero)) {
             focused = hearing->complete() ? BackToSetup : HearingNext;
         }
         break;
@@ -2522,9 +2544,9 @@ void App::key(int code, bool repeat) {
     if (panel != Panel::Main || ((GetKeyState(VK_CONTROL) | GetKeyState(VK_SHIFT)) & 0x8000)) return;
     if (hearingActive) {
         if (repeat) return;
-        if (code == settings.keys[Play]) click(hearing->current().response ? HearingNext : HearingPlay);
-        if (code == settings.keys[AnswerA]) click(HearingYes);
-        if (code == settings.keys[AnswerB]) click(HearingNo);
+        const auto answer = std::find(hearingAnswerKeys.begin(), hearingAnswerKeys.end(), code);
+        if (answer != hearingAnswerKeys.end()) click(HearingZero + static_cast<int>(answer - hearingAnswerKeys.begin()));
+        else if (code == VK_SPACE || code == settings.keys[Play]) click(hearing->current().response ? HearingNext : HearingPlay);
         return;
     }
     if (!active) return;

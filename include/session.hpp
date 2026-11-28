@@ -48,7 +48,10 @@ enum class Mode { Abx, Identify, HearingRange };
 enum class Difficulty { Random, Ladder };
 enum class Advance { Next, Skip, ChangeSong };
 
-struct Score {
+template <std::size_t choices>
+struct ChoiceScore {
+    static_assert(choices >= 2);
+
     unsigned total = 0;
     unsigned correct = 0;
     double peakLogEvidence = 0;
@@ -56,11 +59,12 @@ struct Score {
     void record(bool success) {
         ++total;
         correct += success;
+        constexpr double chance = 1.0 / choices;
         constexpr std::array alternatives {0.60, 0.70, 0.80, 0.90, 0.99};
         std::array<double, alternatives.size()> logRatios {};
         for (std::size_t i = 0; i < alternatives.size(); ++i) {
             const double p = alternatives[i];
-            logRatios[i] = correct * std::log(2 * p) + (total - correct) * std::log(2 * (1 - p));
+            logRatios[i] = correct * std::log(p / chance) + (total - correct) * std::log((1 - p) / (1 - chance));
         }
         const double largest = *std::max_element(logRatios.begin(), logRatios.end());
         double sum = 0;
@@ -72,6 +76,8 @@ struct Score {
         return std::min(1.0, static_cast<double>(familySize) * std::exp(-peakLogEvidence));
     }
 };
+
+using Score = ChoiceScore<2>;
 
 struct Trial {
     std::size_t track = 0;
