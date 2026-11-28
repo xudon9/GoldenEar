@@ -197,10 +197,10 @@ void testEvidence() {
 
 void testHearingSession() {
     std::mt19937_64 random(57);
-    HearingSession session(Difficulty::Random, (1U << 2) | (1U << 9), random);
+    HearingSession session(Difficulty::Random, (1U << 2) | (1U << 9), random, 3);
     require(session.frequencyCount() == 2 && session.includes(2) && session.includes(9) && !session.includes(0),
             "Hearing session must use only the selected frequencies");
-    require(session.totalTrials() == 12 && !session.advance(), "An unanswered hearing trial must stay in place");
+    require(session.totalTrials() == 12 && !session.advance(), "Random must use six trials per frequency and wait for an answer");
     require(!session.submit(-1) && !session.submit(maxHearingBeeps + 1), "Out-of-range answers must be rejected");
     std::size_t previous = 0;
     std::array<unsigned, hearingFrequencies.size()> silentTrials {};
@@ -240,10 +240,14 @@ void testHearingSession() {
 void testHearingLadder() {
     std::mt19937_64 random(57);
     constexpr std::array<std::size_t, 3> levels {2, 7, 10};
-    HearingSession session(Difficulty::Ladder, (1U << 2) | (1U << 7) | (1U << 10), random);
-    require(session.totalTrials() == levels.size() * HearingSession::trialsPerFrequency, "Ladder must budget six trials per frequency");
+    constexpr unsigned enabled = (1U << 2) | (1U << 7) | (1U << 10);
+    constexpr unsigned trialsPerFrequency = 3;
+    HearingSession defaultLadder(Difficulty::Ladder, enabled, random);
+    require(defaultLadder.totalTrials() == 6 * levels.size(), "Ladder must default to six trials per frequency");
+    HearingSession session(Difficulty::Ladder, enabled, random, trialsPerFrequency);
+    require(session.totalTrials() == levels.size() * trialsPerFrequency, "Ladder must use the configured trial quota");
     for (const auto frequency : levels) {
-        for (unsigned attempt = 0; attempt < HearingSession::trialsPerFrequency; ++attempt) {
+        for (unsigned attempt = 0; attempt < trialsPerFrequency; ++attempt) {
             const auto& trial = session.current();
             require(trial.frequency == frequency && !trial.response && !session.advance(),
                     "Ladder must test the enabled frequencies in ascending order and wait for each answer");
@@ -251,10 +255,14 @@ void testHearingLadder() {
             require(session.submit(wrongCount), "Ladder must count incorrect responses toward the quota");
             require(session.advance() == !session.complete(), "Ladder must stop after the last enabled frequency");
         }
-        require(session.results()[frequency].accuracy.total == HearingSession::trialsPerFrequency,
+        require(session.results()[frequency].accuracy.total == trialsPerFrequency,
                 "Ladder must complete the trial quota for each frequency");
     }
     require(session.complete() && !session.advance() && !session.submit(0), "A finished hearing ladder must retain its final trial");
+
+    HearingSession oneTrial(Difficulty::Ladder, 1U << 2, random, 1);
+    require(oneTrial.totalTrials() == 1 && oneTrial.submit(0) && oneTrial.complete() && !oneTrial.advance(),
+            "A one-frequency ladder with one trial must finish after the first answer");
 }
 
 void testHearingAudio() {

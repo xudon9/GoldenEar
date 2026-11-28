@@ -47,7 +47,8 @@ struct HearingScore {
 
 class HearingSession {
 public:
-    static constexpr unsigned trialsPerFrequency = 6;
+    static constexpr unsigned defaultTrialsPerFrequency = 6;
+    static constexpr unsigned maxTrialsPerFrequency = Session::maxTrialsPerLevel;
 
     struct Trial {
         std::size_t frequency;
@@ -55,8 +56,12 @@ public:
         std::optional<int> response;
     };
 
-    HearingSession(Difficulty difficulty, unsigned enabled, std::mt19937_64& random)
-        : difficulty(difficulty), random(random) {
+    HearingSession(Difficulty difficulty, unsigned enabled, std::mt19937_64& random,
+                   unsigned ladderTrialsPerFrequency = defaultTrialsPerFrequency)
+        : difficulty(difficulty),
+          trialsPerFrequency(difficulty == Difficulty::Ladder ? std::clamp(ladderTrialsPerFrequency, 1U, maxTrialsPerFrequency)
+                                                             : defaultTrialsPerFrequency),
+          random(random) {
         enabled &= hearingFrequencyMask;
         if (!enabled) enabled = defaultHearingFrequencies;
         for (std::size_t i = 0; i < hearingFrequencies.size(); ++i) {
@@ -90,6 +95,7 @@ public:
     const Difficulty difficulty;
 
 private:
+    const unsigned trialsPerFrequency;
     std::mt19937_64& random;
     std::vector<std::size_t> order;
     std::array<HearingScore, hearingFrequencies.size()> scores {};

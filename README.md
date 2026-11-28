@@ -36,9 +36,9 @@ For a guided comparison, turn on **Practice mode** before starting a session. Ea
 
 Choose **Hearing Range** on **Home**, then select the frequencies you want to test. Start at low volume and use **Play 1 kHz reference** to set a comfortable listening level. Keep the same volume and output device throughout the test.
 
-Choose **Random** to test every selected frequency once per round in shuffled order, or **Ladder** to complete all six trials at each frequency before moving to the next higher one. Golden Ear remembers the Hearing Range difficulty separately from the codec tests.
+Choose **Random** to test every selected frequency once per round in shuffled order for six rounds. Choose **Ladder** to test frequencies in ascending order and set **Trials per frequency** from 1 to 999. Ladder defaults to six. Golden Ear remembers the Hearing Range difficulty and trial count separately from the codec settings.
 
-Each selected frequency gets six trials. Every trial independently plays **no sound**, **one beep**, **two beeps**, or **three beeps**, each with a 25% chance. Once the 1.2-second clip ends, submit your count with **J**, **K**, **L**, or **;**, respectively. Use Space to play or advance. Replaying a trial plays the same count.
+Every trial independently plays **no sound**, **one beep**, **two beeps**, or **three beeps**, each with a 25% chance. Once the 1.2-second clip ends, submit your count with **J**, **K**, **L**, or **;**, respectively. Use Space to play or advance. Replaying a trial plays the same count.
 
 Results show exact counts out of all answers, false alarms out of silent trials, and an anytime-valid p-value against 25% guessing, adjusted across all selected frequencies. A frequency counts as detected at adjusted p ≤ 0.05 when you have correctly identified at least two distinct counts at that frequency.
 

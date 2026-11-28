@@ -155,6 +155,7 @@ enum Control {
     RestartOnFinishOption = 110, ShuffleTracksOption, BackToSetup, ClearEncodedAudioCache, RandomSong, PickTrackBase = 120,
     ProfileBase = 140, CodecBase = 160, LadderTrialCount = 170, AccentColorButton, ResetAccentColor, OpenWaveforms,
     CacheLimitEdit, ApplyCacheLimit, HearingReference, HearingPlay, HearingZero, HearingOne, HearingTwo, HearingThree, HearingNext,
+    HearingLadderTrialCount,
     HearingFrequencyBase = 190
 };
 
@@ -287,7 +288,7 @@ std::vector<BundledTrack> loadBundledTracks() {
 }
 
 struct Settings {
-    static constexpr auto currentVersion = "GoldenEar13";
+    static constexpr auto currentVersion = "GoldenEar14";
 
     std::vector<fs::path> tracks;
     std::array<int, KeyCount> keys = defaultKeys;
@@ -299,6 +300,7 @@ struct Settings {
     unsigned enabled = (1U << profiles.size()) - 1;
     unsigned hearingEnabled = defaultHearingFrequencies;
     Difficulty hearingDifficulty = Difficulty::Random;
+    unsigned hearingTrialsPerFrequency = HearingSession::defaultTrialsPerFrequency;
     LanguageSetting language = LanguageSetting::Auto;
     ThemeSetting theme = ThemeSetting::System;
     std::optional<COLORREF> accentColor;
@@ -325,7 +327,8 @@ struct Settings {
         std::ifstream in(file);
         std::string version;
         if (!(in >> version)) return;
-        const bool hasHearingDifficulty = version == currentVersion;
+        const bool hasHearingTrialCount = version == currentVersion;
+        const bool hasHearingDifficulty = hasHearingTrialCount || version == "GoldenEar13";
         const bool hasHearingRange = hasHearingDifficulty || version == "GoldenEar12";
         const bool hasCacheLimit = hasHearingRange || version == "GoldenEar11";
         const bool hasNewShortcutDefaults = hasCacheLimit || version == "GoldenEar10";
@@ -398,6 +401,11 @@ struct Settings {
             if (!(in >> savedHearingDifficulty)) return;
             if (savedHearingDifficulty == static_cast<int>(Difficulty::Ladder)) hearingDifficulty = Difficulty::Ladder;
         }
+        if (hasHearingTrialCount) {
+            unsigned savedCount = 0;
+            if (!(in >> savedCount)) return;
+            if (savedCount > 0 && savedCount <= HearingSession::maxTrialsPerFrequency) hearingTrialsPerFrequency = savedCount;
+        }
         auto savedKeys = keys;
         std::vector<int> read;
         for (auto& key : savedKeys) {
@@ -430,7 +438,8 @@ struct Settings {
             << ' ' << languageCode(language) << ' ' << includeBundled << ' ' << static_cast<int>(theme)
             << ' ' << (accentColor ? 1 : 0) << ' ' << static_cast<unsigned>(accentColor.value_or(0)) << ' ' << practice
             << ' ' << restartOnFinish << ' ' << shuffleTracks << ' ' << static_cast<int>(codec) << ' ' << trialsPerLevel
-            << ' ' << cacheLimitMiB << ' ' << hearingEnabled << ' ' << static_cast<int>(hearingDifficulty) << '\n';
+            << ' ' << cacheLimitMiB << ' ' << hearingEnabled << ' ' << static_cast<int>(hearingDifficulty)
+            << ' ' << hearingTrialsPerFrequency << '\n';
         for (int key : keys) out << key << ' ';
         out << '\n';
         for (const auto& path : tracks) {
@@ -622,6 +631,7 @@ private:
     void draw(Canvas& canvas);
     void setup(Canvas& canvas);
     void difficultyChoices(Canvas& canvas, Difficulty difficulty);
+    void drawLadderCount(Canvas& canvas, int id, Text label, Text help, bool valid);
     void listening(Canvas& canvas);
     void results(Canvas& canvas);
     void hearingSetup(Canvas& canvas);
@@ -658,8 +668,10 @@ private:
     void updateLanguage();
     void updateAppearance();
     void chooseAccentColor();
+    HWND numberEditFor(int id) const;
+    bool isNumberEdit(HWND edit) const { return edit && edit == numberEditFor(GetDlgCtrlID(edit)); }
     void layoutNumberEdits();
-    void readLadderCount();
+    void readLadderCount(HWND edit, unsigned& savedCount, bool& valid);
     void readCacheLimit();
     std::wstring_view t(Text id) const { return locale.get(id); }
     std::wstring profileLabel(const Profile& profile) const;
@@ -693,6 +705,7 @@ private:
     HWND window = nullptr;
     HICON headerIcon = nullptr;
     HWND ladderCountEdit = nullptr;
+    HWND hearingLadderCountEdit = nullptr;
     HWND cacheLimitEdit = nullptr;
     HFONT numberEditFont = nullptr;
     int numberEditFontHeight = 0;
@@ -737,6 +750,7 @@ private:
     std::optional<std::size_t> draftCacheLimitMiB;
     bool active = false;
     bool validLadderCount = true;
+    bool validHearingLadderCount = true;
     bool restartPending = false;
     bool playWhenPrepared = false;
     bool tracking = false;
@@ -849,16 +863,26 @@ App::~App() {
     if (headerIcon) DestroyIcon(headerIcon);
 }
 
+HWND App::numberEditFor(int id) const {
+    switch (id) {
+    case LadderTrialCount: return ladderCountEdit;
+    case HearingLadderTrialCount: return hearingLadderCountEdit;
+    case CacheLimitEdit: return cacheLimitEdit;
+    default: return nullptr;
+    }
+}
+
 void App::layoutNumberEdits() {
-    if (!ladderCountEdit || !cacheLimitEdit) return;
+    if (!ladderCountEdit || !hearingLadderCountEdit || !cacheLimitEdit) return;
     const auto layout = Layout::forWindow(window);
     const int fontHeight = std::max(1, MulDiv(16, layout.h, height));
     if (fontHeight != numberEditFontHeight) {
         const auto font = CreateFontW(-fontHeight, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                                       OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
         if (font) {
-            SendMessageW(ladderCountEdit, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
-            SendMessageW(cacheLimitEdit, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+            for (const auto edit : {ladderCountEdit, hearingLadderCountEdit, cacheLimitEdit}) {
+                SendMessageW(edit, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+            }
             if (numberEditFont) DeleteObject(numberEditFont);
             numberEditFont = font;
             numberEditFontHeight = fontHeight;
@@ -870,18 +894,19 @@ void App::layoutNumberEdits() {
         MoveWindow(edit, x, y, MulDiv(area.right - area.left - 8, layout.w, width), MulDiv(20, layout.h, height), TRUE);
     };
     place(ladderCountEdit, ladderCountArea, 0);
+    place(hearingLadderCountEdit, ladderCountArea, 0);
     place(cacheLimitEdit, cacheLimitArea, secondaryPanelOffset);
 }
 
-void App::readLadderCount() {
+void App::readLadderCount(HWND edit, unsigned& savedCount, bool& valid) {
     wchar_t input[5] {};
-    const int length = GetWindowTextW(ladderCountEdit, input, static_cast<int>(std::size(input)));
+    const int length = GetWindowTextW(edit, input, static_cast<int>(std::size(input)));
     const bool digits = length > 0 && length <= 3 && std::all_of(input, input + length,
         [](wchar_t ch) { return ch >= L'0' && ch <= L'9'; });
     const auto count = digits ? std::wcstoul(input, nullptr, 10) : 0;
-    validLadderCount = count > 0 && count <= Session::maxTrialsPerLevel;
-    if (validLadderCount && settings.trialsPerLevel != count) {
-        settings.trialsPerLevel = static_cast<unsigned>(count);
+    valid = count > 0 && count <= Session::maxTrialsPerLevel;
+    if (valid && savedCount != count) {
+        savedCount = static_cast<unsigned>(count);
         save();
     }
     dirty = true;
@@ -1021,6 +1046,15 @@ void App::difficultyChoices(Canvas& canvas, Difficulty difficulty) {
                    difficulty == Difficulty::Ladder, DifficultyBase}, t(Text::Ladder));
 }
 
+void App::drawLadderCount(Canvas& canvas, int id, Text label, Text help, bool valid) {
+    const auto message = valid ? std::wstring(t(help)) : locale.format(Text::TrialsPerLevelInvalid, Session::maxTrialsPerLevel);
+    canvas.label(message, rect(65, 340, 365, 27), Font::Small, valid ? colors.muted : colors.errorColor);
+    canvas.label(t(label), rect(435, 340, 188, 27), Font::Body, colors.textColor, DT_RIGHT);
+    const auto border = !valid ? colors.errorColor : focused == id ? colors.accent : colors.line;
+    canvas.box(ladderCountArea, colors.raised, border, 7);
+    hits.push_back({id, ladderCountArea});
+}
+
 void App::setup(Canvas& canvas) {
     canvas.label(t(session || hearing ? Text::AnotherSession : Text::ListeningTestSetup), rect(64, 127, 654, 46), Font::Hero);
     canvas.label(t(Text::TestType), rect(65, 181, 650, 24), Font::Bold);
@@ -1037,13 +1071,7 @@ void App::setup(Canvas& canvas) {
     difficultyChoices(canvas, settings.difficulty);
     const bool ladder = settings.difficulty == Difficulty::Ladder;
     if (ladder) {
-        const auto help = validLadderCount ? std::wstring(t(Text::LadderDescription)) :
-            locale.format(Text::TrialsPerLevelInvalid, Session::maxTrialsPerLevel);
-        canvas.label(help, rect(65, 340, 365, 27), Font::Small, validLadderCount ? colors.muted : colors.errorColor);
-        canvas.label(t(Text::TrialsPerLevel), rect(435, 340, 188, 27), Font::Body, colors.textColor, DT_RIGHT);
-        const auto border = !validLadderCount ? colors.errorColor : focused == LadderTrialCount ? colors.accent : colors.line;
-        canvas.box(ladderCountArea, colors.raised, border, 7);
-        hits.push_back({LadderTrialCount, ladderCountArea});
+        drawLadderCount(canvas, LadderTrialCount, Text::TrialsPerLevel, Text::LadderDescription, validLadderCount);
     } else {
         canvas.label(t(Text::RandomDescription), rect(65, 340, 650, 22), Font::Small, colors.muted);
     }
@@ -1163,8 +1191,13 @@ std::wstring App::ageBandLabel(const HearingFrequency& frequency) const {
 void App::hearingSetup(Canvas& canvas) {
     canvas.label(t(Text::HearingSetupHelp), rect(65, 246, 650, 22), Font::Small, colors.muted);
     difficultyChoices(canvas, settings.hearingDifficulty);
-    const auto difficultyHelp = settings.hearingDifficulty == Difficulty::Random ? Text::HearingRandomDescription : Text::HearingLadderDescription;
-    canvas.label(t(difficultyHelp), rect(65, 340, 650, 22), Font::Small, colors.muted);
+    const bool ladder = settings.hearingDifficulty == Difficulty::Ladder;
+    if (ladder) {
+        drawLadderCount(canvas, HearingLadderTrialCount, Text::HearingTrialsPerFrequency,
+                        Text::HearingLadderDescription, validHearingLadderCount);
+    } else {
+        canvas.label(t(Text::HearingRandomDescription), rect(65, 340, 650, 22), Font::Small, colors.muted);
+    }
     canvas.label(t(Text::HearingFrequencies), rect(65, 365, 652, 24), Font::Bold);
     for (std::size_t i = 0; i < hearingFrequencies.size(); ++i) {
         const auto& frequency = hearingFrequencies[i];
@@ -1180,13 +1213,17 @@ void App::hearingSetup(Canvas& canvas) {
     canvas.paragraph(t(volumeHelp), rect(65, 568, 652, 30), Font::Small,
                      hearingError == AudioIssue::None ? colors.muted : colors.errorColor);
     canvas.stroke(65, 600, 717, 600, colors.line);
-    const auto perFrequency = HearingSession::trialsPerFrequency;
-    canvas.label(locale.format(Text::HearingPlan, perFrequency, std::popcount(settings.hearingEnabled) * perFrequency),
-                 rect(65, 614, 230, 47), Font::Small, colors.muted);
+    const bool valid = !ladder || validHearingLadderCount;
+    if (valid) {
+        const auto perFrequency = ladder ? settings.hearingTrialsPerFrequency : HearingSession::defaultTrialsPerFrequency;
+        const auto plan = perFrequency == 1 ? Text::HearingPlanOneTrial : Text::HearingPlan;
+        canvas.paragraph(locale.format(plan, perFrequency, std::popcount(settings.hearingEnabled) * perFrequency),
+                         rect(65, 627, 230, 32), Font::Small);
+    }
     button(canvas, HearingReference, rect(301, 614, 215, 47),
            t(playingToneFrames ? Text::HearingPlaying : Text::HearingReference), Style::Quiet, !playingToneFrames, Font::Small);
     iconButton(canvas, Start, rect(526, 614, 191, 47), ActionIcon::Play, t(Text::StartSession), Style::Primary,
-               !playingToneFrames && !preparation.joinable() && !nextEncoded);
+               valid && !playingToneFrames && !preparation.joinable() && !nextEncoded);
 }
 
 void App::hearingListening(Canvas& canvas) {
@@ -2019,7 +2056,8 @@ void App::start() {
     if (active || hearingActive || playingToneFrames || preparation.joinable() || nextEncoded) return;
     restartPending = false;
     if (settings.mode == Mode::HearingRange) {
-        hearing.emplace(settings.hearingDifficulty, settings.hearingEnabled, random);
+        if (settings.hearingDifficulty == Difficulty::Ladder && !validHearingLadderCount) return;
+        hearing.emplace(settings.hearingDifficulty, settings.hearingEnabled, random, settings.hearingTrialsPerFrequency);
         session.reset();
         hearingError = AudioIssue::None;
         hearingActive = true;
@@ -2329,8 +2367,9 @@ void App::click(int id) {
         capturing = -1;
         break;
     case Import: importTracks(); break;
-    case LadderTrialCount: SetFocus(ladderCountEdit); break;
-    case CacheLimitEdit: SetFocus(cacheLimitEdit); break;
+    case LadderTrialCount: case HearingLadderTrialCount: case CacheLimitEdit:
+        SetFocus(numberEditFor(id));
+        break;
     case TogglePractice: if (!active) { settings.practice = !settings.practice; save(); } break;
     case RestartOnFinishOption:
         settings.restartOnFinish = !settings.restartOnFinish;
@@ -2491,11 +2530,11 @@ void App::navigate(bool backwards) {
         const auto& next = hits[index];
         if (next.role == ControlRole::Radio && !next.checked) continue;
         focused = next.id;
-        const auto edit = focused == LadderTrialCount ? ladderCountEdit : focused == CacheLimitEdit ? cacheLimitEdit : nullptr;
+        const auto edit = numberEditFor(focused);
         if (edit) {
             SetFocus(edit);
             SendMessageW(edit, EM_SETSEL, 0, -1);
-        } else if (GetFocus() == ladderCountEdit || GetFocus() == cacheLimitEdit) {
+        } else if (isNumberEdit(GetFocus())) {
             SetFocus(window);
         }
         dirty = true;
@@ -2581,8 +2620,10 @@ void App::paint() {
         if (!show && GetFocus() == edit) SetFocus(window);
         ShowWindow(edit, show ? SW_SHOWNA : SW_HIDE);
     };
-    setEditVisible(ladderCountEdit, panel == Panel::Main && !active && settings.mode != Mode::HearingRange &&
-                   settings.difficulty == Difficulty::Ladder);
+    const bool setupVisible = panel == Panel::Main && !active && !hearingActive;
+    const bool hearingMode = settings.mode == Mode::HearingRange;
+    setEditVisible(ladderCountEdit, setupVisible && !hearingMode && settings.difficulty == Difficulty::Ladder);
+    setEditVisible(hearingLadderCountEdit, setupVisible && hearingMode && settings.hearingDifficulty == Difficulty::Ladder);
     setEditVisible(cacheLimitEdit, panel == Panel::Preferences && preferencePage == PreferencePage::Session);
     PAINTSTRUCT paintInfo {};
     HDC target = BeginPaint(window, &paintInfo);
@@ -2638,17 +2679,19 @@ LRESULT App::message(UINT message, WPARAM wParam, LPARAM lParam) {
     case WM_KEYDOWN: key(static_cast<int>(wParam), (lParam & (1LL << 30)) != 0); return 0;
     case WM_COMMAND: {
         const auto edit = reinterpret_cast<HWND>(lParam);
-        if (!edit || (edit != ladderCountEdit && edit != cacheLimitEdit)) break;
+        const int id = LOWORD(wParam);
+        if (!edit || edit != numberEditFor(id)) break;
         if (HIWORD(wParam) == EN_CHANGE) {
-            if (edit == ladderCountEdit) readLadderCount();
+            if (id == LadderTrialCount) readLadderCount(edit, settings.trialsPerLevel, validLadderCount);
+            else if (id == HearingLadderTrialCount) readLadderCount(edit, settings.hearingTrialsPerFrequency, validHearingLadderCount);
             else readCacheLimit();
         }
-        if (HIWORD(wParam) == EN_SETFOCUS) focused = edit == ladderCountEdit ? LadderTrialCount : CacheLimitEdit;
+        if (HIWORD(wParam) == EN_SETFOCUS) focused = id;
         dirty = true;
         return 0;
     }
     case WM_CTLCOLOREDIT:
-        if (lParam && (reinterpret_cast<HWND>(lParam) == ladderCountEdit || reinterpret_cast<HWND>(lParam) == cacheLimitEdit)) {
+        if (isNumberEdit(reinterpret_cast<HWND>(lParam))) {
             const auto dc = reinterpret_cast<HDC>(wParam);
             SetTextColor(dc, colors.textColor);
             SetBkColor(dc, colors.raised);
@@ -2740,8 +2783,9 @@ int App::run(HINSTANCE instance, int show) {
             reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), instance, nullptr);
     };
     ladderCountEdit = numberEdit(LadderTrialCount, settings.trialsPerLevel);
+    hearingLadderCountEdit = numberEdit(HearingLadderTrialCount, settings.hearingTrialsPerFrequency);
     cacheLimitEdit = numberEdit(CacheLimitEdit, settings.cacheLimitMiB);
-    if (!ladderCountEdit || !cacheLimitEdit) {
+    if (!ladderCountEdit || !hearingLadderCountEdit || !cacheLimitEdit) {
         DestroyWindow(created);
         return 1;
     }
@@ -2753,7 +2797,7 @@ int App::run(HINSTANCE instance, int show) {
     MSG msg {};
     int result = 0;
     while ((result = GetMessageW(&msg, nullptr, 0, 0)) > 0) {
-        if ((msg.hwnd == ladderCountEdit || msg.hwnd == cacheLimitEdit) && msg.message == WM_KEYDOWN) {
+        if (msg.message == WM_KEYDOWN && isNumberEdit(msg.hwnd)) {
             const bool repeat = (msg.lParam & (1LL << 30)) != 0;
             if (msg.wParam == 'A' && (GetKeyState(VK_CONTROL) & 0x8000)) {
                 SendMessageW(msg.hwnd, EM_SETSEL, 0, -1);
@@ -2765,8 +2809,8 @@ int App::run(HINSTANCE instance, int show) {
             }
             if (msg.wParam == VK_RETURN) {
                 if (!repeat) {
-                    if (msg.hwnd == ladderCountEdit && panel == Panel::Main && !active) click(Start);
-                    if (msg.hwnd == cacheLimitEdit && panel == Panel::Preferences && preferencePage == PreferencePage::Session) {
+                    if (msg.hwnd != cacheLimitEdit && panel == Panel::Main) click(Start);
+                    else if (msg.hwnd == cacheLimitEdit && panel == Panel::Preferences && preferencePage == PreferencePage::Session) {
                         click(ApplyCacheLimit);
                     }
                 }
