@@ -5,12 +5,14 @@
 #include "resource.h"
 
 #include <commdlg.h>
+#include <commctrl.h>
 #include <dwmapi.h>
 #include <shlobj.h>
 #include <windowsx.h>
 
 #include <bit>
 #include <chrono>
+#include <cstdint>
 #include <cwchar>
 #include <cwctype>
 #include <fstream>
@@ -64,11 +66,12 @@ Palette contrastColors() {
             highlight, highlight, text, highlightedText, text, highlightedText};
 }
 
-bool windowsUsesDarkMode() {
-    DWORD light = 1;
-    DWORD size = sizeof(light);
-    return RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-                        L"AppsUseLightTheme", RRF_RT_REG_DWORD, nullptr, &light, &size) == ERROR_SUCCESS && light == 0;
+DWORD windowsPersonalization(const wchar_t* setting, DWORD fallback) {
+    DWORD value = 0;
+    DWORD size = sizeof(value);
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                     setting, RRF_RT_REG_DWORD, nullptr, &value, &size) == ERROR_SUCCESS) return value;
+    return fallback;
 }
 
 COLORREF blendColor(COLORREF foreground, COLORREF background, int foregroundPercent) {
@@ -103,6 +106,32 @@ std::optional<std::size_t> parseCacheLimit(std::basic_string_view<Char> text) {
         value = value * 10 + digit;
     }
     return value;
+}
+
+void tintBackdropPixels(std::uint32_t* pixels, int columns, int rows, const MARGINS& margins, COLORREF background, unsigned opacity) {
+    const auto rgb = [](unsigned red, unsigned green, unsigned blue) { return (red << 16) | (green << 8) | blue; };
+    const auto base = rgb(GetRValue(background), GetGValue(background), GetBValue(background));
+    const auto tint = (opacity << 24) | rgb(GetRValue(background) * opacity / 255,
+                                           GetGValue(background) * opacity / 255,
+                                           GetBValue(background) * opacity / 255);
+    // GDI produces RGB pixels. Supply alpha for the extended frame and keep the client area opaque.
+    const auto blendFrame = [&](std::uint32_t* begin, std::uint32_t* end) {
+        for (auto pixel = begin; pixel != end; ++pixel) {
+            *pixel = (*pixel & 0x00ffffffU) == base ? tint : *pixel | 0xff000000U;
+        }
+    };
+    for (int y = 0; y < rows; ++y) {
+        auto* row = pixels + static_cast<std::size_t>(y) * columns;
+        if (y < margins.cyTopHeight || y >= rows - margins.cyBottomHeight) {
+            blendFrame(row, row + columns);
+        } else {
+            auto* start = row + margins.cxLeftWidth;
+            auto* end = row + columns - margins.cxRightWidth;
+            blendFrame(row, start);
+            for (auto pixel = start; pixel != end; ++pixel) *pixel |= 0xff000000U;
+            blendFrame(end, row + columns);
+        }
+    }
 }
 
 enum class WaveformControl { None, ZoomIn, ZoomOut, WholeSong, Plot, Scrollbar };
@@ -156,8 +185,7 @@ enum Control {
     ProfileBase = 140, CodecBase = 160, LadderTrialCount = 170, AccentColorButton, ResetAccentColor, OpenWaveforms,
     CacheLimitEdit, ApplyCacheLimit, HearingReference, HearingPlay, HearingZero, HearingOne, HearingTwo, HearingThree, HearingNext,
     HearingLadderTrialCount,
-    HearingFrequencyBase = 190,
-    DecreaseLadderCount = 210, IncreaseLadderCount, DecreaseCacheLimit, IncreaseCacheLimit
+    HearingFrequencyBase = 190
 };
 
 enum class Panel { Main, Library, Preferences };
@@ -187,12 +215,35 @@ struct Hit {
     int group = 0;
 };
 
-struct NumberStepper {
-    RECT editArea;
-    int decrease;
-    int increase;
-    std::size_t minimum;
-    std::size_t maximum;
+struct NumberInput {
+    HWND edit = nullptr;
+    HWND spinner = nullptr;
+};
+
+class CommonControlsTheme {
+public:
+    explicit CommonControlsTheme(HINSTANCE instance) {
+        ACTCTXW manifest {};
+        manifest.cbSize = sizeof(manifest);
+        manifest.dwFlags = ACTCTX_FLAG_HMODULE_VALID | ACTCTX_FLAG_RESOURCE_NAME_VALID;
+        manifest.hModule = instance;
+        manifest.lpResourceName = MAKEINTRESOURCEW(IDR_CONTROLS_MANIFEST);
+        context = CreateActCtxW(&manifest);
+        if (context != INVALID_HANDLE_VALUE) active = ActivateActCtx(context, &cookie) != FALSE;
+    }
+
+    ~CommonControlsTheme() {
+        if (active) DeactivateActCtx(0, cookie);
+        if (context != INVALID_HANDLE_VALUE) ReleaseActCtx(context);
+    }
+
+    CommonControlsTheme(const CommonControlsTheme&) = delete;
+    CommonControlsTheme& operator=(const CommonControlsTheme&) = delete;
+
+private:
+    HANDLE context = INVALID_HANDLE_VALUE;
+    ULONG_PTR cookie = 0;
+    bool active = false;
 };
 
 HFONT createIconFont(const wchar_t* family) {
@@ -481,6 +532,29 @@ struct Layout {
     }
 };
 
+MARGINS acrylicMargins(HWND window) {
+    RECT client {};
+    GetClientRect(window, &client);
+    const auto layout = Layout::forWindow(window);
+    const int side = std::clamp(layout.x + MulDiv(panelArea.left, layout.w, width), 0, static_cast<int>(client.right / 2));
+    const int top = std::clamp(layout.y + MulDiv(panelArea.top, layout.h, height), 0, static_cast<int>(client.bottom));
+    const int bottom = std::clamp(static_cast<int>(client.bottom) - layout.y - MulDiv(panelArea.bottom, layout.h, height),
+                                  0, static_cast<int>(client.bottom) - top);
+    return {side, side, top, bottom};
+}
+
+bool setAcrylicBackdrop(HWND window, bool enabled) {
+    auto material = enabled ? DWMSBT_TRANSIENTWINDOW : DWMSBT_NONE;
+    const bool supported = SUCCEEDED(DwmSetWindowAttribute(window, DWMWA_SYSTEMBACKDROP_TYPE, &material, sizeof(material)));
+    const MARGINS margins = enabled && supported ? acrylicMargins(window) : MARGINS {};
+    const bool extended = SUCCEEDED(DwmExtendFrameIntoClientArea(window, &margins));
+    if (enabled && supported && !extended) {
+        material = DWMSBT_NONE;
+        DwmSetWindowAttribute(window, DWMWA_SYSTEMBACKDROP_TYPE, &material, sizeof(material));
+    }
+    return enabled && supported && extended;
+}
+
 class Canvas {
 public:
     Canvas(HDC dc, const std::array<HFONT, static_cast<std::size_t>(Font::Count)>& fonts, const Palette& colors)
@@ -640,8 +714,8 @@ private:
     void draw(Canvas& canvas);
     void setup(Canvas& canvas);
     void difficultyChoices(Canvas& canvas, Difficulty difficulty);
-    void drawLadderCount(Canvas& canvas, int id, Text label, Text help, std::optional<std::size_t> count);
-    void drawNumberStepper(Canvas& canvas, int editId, const NumberStepper& stepper, std::optional<std::size_t> value);
+    void drawLadderCount(Canvas& canvas, int id, Text label, Text help, bool valid);
+    void drawNumberInput(Canvas& canvas, int id, RECT area, bool valid);
     void listening(Canvas& canvas);
     void results(Canvas& canvas);
     void hearingSetup(Canvas& canvas);
@@ -683,7 +757,7 @@ private:
     void layoutNumberEdits();
     void readLadderCount(HWND edit, unsigned& savedCount, bool& valid);
     void readCacheLimit();
-    void stepNumber(HWND edit, const NumberStepper& stepper, std::size_t value, int id);
+    static void stepNumber(HWND edit, std::size_t value, std::size_t minimum, std::size_t maximum, int delta);
     std::wstring_view t(Text id) const { return locale.get(id); }
     std::wstring profileLabel(const Profile& profile) const;
     std::wstring_view scenarioLabel(const Profile& profile) const;
@@ -715,11 +789,13 @@ private:
 
     HWND window = nullptr;
     HICON headerIcon = nullptr;
-    HWND ladderCountEdit = nullptr;
-    HWND hearingLadderCountEdit = nullptr;
-    HWND cacheLimitEdit = nullptr;
+    NumberInput ladderCount;
+    NumberInput hearingLadderCount;
+    NumberInput cacheLimit;
     HFONT numberEditFont = nullptr;
     int numberEditFontHeight = 0;
+    bool acrylicBackdrop = false;
+    unsigned backdropOpacity = 0;
     std::array<HFONT, static_cast<std::size_t>(Font::Count)> fonts {};
     Palette colors = lightColors;
     Settings settings;
@@ -779,12 +855,8 @@ private:
     static constexpr int timelineStart = 82;
     static constexpr int timelineEnd = 702;
     static constexpr RECT seekArea = rect(timelineStart - 5, 398, timelineEnd - timelineStart + 11, 51);
-    static constexpr NumberStepper ladderCountStepper {
-        rect(631, 340, 53, 27), DecreaseLadderCount, IncreaseLadderCount, 1, Session::maxTrialsPerLevel
-    };
-    static constexpr NumberStepper cacheLimitStepper {
-        rect(410, 427, 145, 35), DecreaseCacheLimit, IncreaseCacheLimit, 0, maxCacheLimitMiB
-    };
+    static constexpr RECT ladderCountArea = rect(635, 340, 82, 27);
+    static constexpr RECT cacheLimitArea = rect(408, 427, 180, 35);
 };
 
 App::App() {
@@ -799,8 +871,9 @@ void App::updateAppearance() {
     contrast.cbSize = sizeof(contrast);
     const bool highContrast = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) &&
         (contrast.dwFlags & HCF_HIGHCONTRASTON);
+    const bool windowsDark = windowsPersonalization(L"AppsUseLightTheme", 1) == 0;
     const bool dark = !highContrast && (settings.theme == ThemeSetting::Dark ||
-        (settings.theme == ThemeSetting::System && windowsUsesDarkMode()));
+        (settings.theme == ThemeSetting::System && windowsDark));
     colors = highContrast ? contrastColors() : dark ? darkColors : lightColors;
     if (!highContrast && settings.accentColor) {
         colors.accent = *settings.accentColor;
@@ -816,11 +889,14 @@ void App::updateAppearance() {
 
     const BOOL darkFrame = dark;
     const bool overrideCaption = settings.theme != ThemeSetting::System && !highContrast;
-    const COLORREF caption = overrideCaption ? colors.background : DWMWA_COLOR_DEFAULT;
     const COLORREF title = overrideCaption ? colors.textColor : DWMWA_COLOR_DEFAULT;
+    const bool transparency = !highContrast && windowsPersonalization(L"EnableTransparency", 1) != 0;
+    backdropOpacity = dark == windowsDark ? 64 : 204;
     for (const HWND target : {window, waveformWindow}) {
         if (!target) continue;
         DwmSetWindowAttribute(target, DWMWA_USE_IMMERSIVE_DARK_MODE, &darkFrame, sizeof(darkFrame));
+        if (target == window) acrylicBackdrop = setAcrylicBackdrop(window, transparency);
+        const COLORREF caption = overrideCaption && (target != window || !acrylicBackdrop) ? colors.background : DWMWA_COLOR_DEFAULT;
         DwmSetWindowAttribute(target, DWMWA_CAPTION_COLOR, &caption, sizeof(caption));
         DwmSetWindowAttribute(target, DWMWA_TEXT_COLOR, &title, sizeof(title));
         RedrawWindow(target, nullptr, nullptr, RDW_INVALIDATE | RDW_FRAME | RDW_ALLCHILDREN);
@@ -880,22 +956,22 @@ App::~App() {
 
 HWND App::numberEditFor(int id) const {
     switch (id) {
-    case LadderTrialCount: return ladderCountEdit;
-    case HearingLadderTrialCount: return hearingLadderCountEdit;
-    case CacheLimitEdit: return cacheLimitEdit;
+    case LadderTrialCount: return ladderCount.edit;
+    case HearingLadderTrialCount: return hearingLadderCount.edit;
+    case CacheLimitEdit: return cacheLimit.edit;
     default: return nullptr;
     }
 }
 
 void App::layoutNumberEdits() {
-    if (!ladderCountEdit || !hearingLadderCountEdit || !cacheLimitEdit) return;
+    if (!ladderCount.edit || !hearingLadderCount.edit || !cacheLimit.edit) return;
     const auto layout = Layout::forWindow(window);
     const int fontHeight = std::max(1, MulDiv(16, layout.h, height));
     if (fontHeight != numberEditFontHeight) {
         const auto font = CreateFontW(-fontHeight, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                                       OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
         if (font) {
-            for (const auto edit : {ladderCountEdit, hearingLadderCountEdit, cacheLimitEdit}) {
+            for (const auto edit : {ladderCount.edit, hearingLadderCount.edit, cacheLimit.edit}) {
                 SendMessageW(edit, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
             }
             if (numberEditFont) DeleteObject(numberEditFont);
@@ -903,14 +979,21 @@ void App::layoutNumberEdits() {
             numberEditFontHeight = fontHeight;
         }
     }
-    const auto place = [&](HWND edit, RECT area, int offset) {
+    const auto place = [&](const NumberInput& input, RECT area, int offset) {
         const int x = layout.x + MulDiv(area.left + offset + 4, layout.w, width);
         const int y = layout.y + MulDiv((area.top + area.bottom - 20) / 2, layout.h, height);
-        MoveWindow(edit, x, y, MulDiv(area.right - area.left - 8, layout.w, width), MulDiv(20, layout.h, height), TRUE);
+        const int innerWidth = MulDiv(area.right - area.left - 8, layout.w, width);
+        const int spinnerWidth = input.spinner ? MulDiv(18, layout.w, width) : 0;
+        MoveWindow(input.edit, x, y, innerWidth - spinnerWidth, MulDiv(20, layout.h, height), TRUE);
+        if (input.spinner) {
+            const int spinnerY = layout.y + MulDiv(area.top + 2, layout.h, height);
+            const int spinnerHeight = MulDiv(area.bottom - area.top - 4, layout.h, height);
+            MoveWindow(input.spinner, x + innerWidth - spinnerWidth, spinnerY, spinnerWidth, spinnerHeight, TRUE);
+        }
     };
-    place(ladderCountEdit, ladderCountStepper.editArea, 0);
-    place(hearingLadderCountEdit, ladderCountStepper.editArea, 0);
-    place(cacheLimitEdit, cacheLimitStepper.editArea, secondaryPanelOffset);
+    place(ladderCount, ladderCountArea, 0);
+    place(hearingLadderCount, ladderCountArea, 0);
+    place(cacheLimit, cacheLimitArea, secondaryPanelOffset);
 }
 
 void App::readLadderCount(HWND edit, unsigned& savedCount, bool& valid) {
@@ -929,21 +1012,18 @@ void App::readLadderCount(HWND edit, unsigned& savedCount, bool& valid) {
 
 void App::readCacheLimit() {
     wchar_t input[std::numeric_limits<std::size_t>::digits10 + 2] {};
-    const int length = GetWindowTextLengthW(cacheLimitEdit);
+    const int length = GetWindowTextLengthW(cacheLimit.edit);
     draftCacheLimitMiB.reset();
     if (length > 0 && length < static_cast<int>(std::size(input)) &&
-        GetWindowTextW(cacheLimitEdit, input, static_cast<int>(std::size(input))) == length) {
+        GetWindowTextW(cacheLimit.edit, input, static_cast<int>(std::size(input))) == length) {
         draftCacheLimitMiB = parseCacheLimit(std::wstring_view(input, length));
     }
     dirty = true;
 }
 
-void App::stepNumber(HWND edit, const NumberStepper& stepper, std::size_t value, int id) {
-    if (id == stepper.increase) {
-        if (value < stepper.maximum) ++value;
-    } else if (value > stepper.minimum) {
-        --value;
-    }
+void App::stepNumber(HWND edit, std::size_t value, std::size_t minimum, std::size_t maximum, int delta) {
+    if (delta > 0) value += std::min(static_cast<std::size_t>(delta), maximum - value);
+    else value -= std::min(static_cast<std::size_t>(-static_cast<long long>(delta)), value - minimum);
     SetWindowTextW(edit, std::to_wstring(value).c_str());
 }
 
@@ -1070,25 +1150,17 @@ void App::difficultyChoices(Canvas& canvas, Difficulty difficulty) {
                    difficulty == Difficulty::Ladder, DifficultyBase}, t(Text::Ladder));
 }
 
-void App::drawNumberStepper(Canvas& canvas, int editId, const NumberStepper& stepper, std::optional<std::size_t> value) {
-    const auto area = stepper.editArea;
-    const int h = area.bottom - area.top;
-    constexpr int buttonWidth = 29;
-    constexpr int gap = 4;
-    button(canvas, stepper.decrease, rect(area.left - gap - buttonWidth, area.top, buttonWidth, h), L"−",
-           Style::Quiet, !value || *value > stepper.minimum);
-    const auto border = !value ? colors.errorColor : focused == editId ? colors.accent : colors.line;
+void App::drawNumberInput(Canvas& canvas, int id, RECT area, bool valid) {
+    const auto border = !valid ? colors.errorColor : focused == id ? colors.accent : colors.line;
     canvas.box(area, colors.raised, border, 7);
-    hits.push_back({editId, area});
-    button(canvas, stepper.increase, rect(area.right + gap, area.top, buttonWidth, h), L"+",
-           Style::Quiet, !value || *value < stepper.maximum);
+    hits.push_back({id, area});
 }
 
-void App::drawLadderCount(Canvas& canvas, int id, Text label, Text help, std::optional<std::size_t> count) {
-    const auto message = count ? std::wstring(t(help)) : locale.format(Text::TrialsPerLevelInvalid, Session::maxTrialsPerLevel);
-    canvas.label(message, rect(65, 340, 340, 27), Font::Small, count ? colors.muted : colors.errorColor);
-    canvas.label(t(label), rect(413, 340, 173, 27), Font::Body, colors.textColor, DT_RIGHT);
-    drawNumberStepper(canvas, id, ladderCountStepper, count);
+void App::drawLadderCount(Canvas& canvas, int id, Text label, Text help, bool valid) {
+    const auto message = valid ? std::wstring(t(help)) : locale.format(Text::TrialsPerLevelInvalid, Session::maxTrialsPerLevel);
+    canvas.label(message, rect(65, 340, 365, 27), Font::Small, valid ? colors.muted : colors.errorColor);
+    canvas.label(t(label), rect(435, 340, 188, 27), Font::Body, colors.textColor, DT_RIGHT);
+    drawNumberInput(canvas, id, ladderCountArea, valid);
 }
 
 void App::setup(Canvas& canvas) {
@@ -1107,8 +1179,7 @@ void App::setup(Canvas& canvas) {
     difficultyChoices(canvas, settings.difficulty);
     const bool ladder = settings.difficulty == Difficulty::Ladder;
     if (ladder) {
-        const auto count = validLadderCount ? std::optional<std::size_t>{settings.trialsPerLevel} : std::nullopt;
-        drawLadderCount(canvas, LadderTrialCount, Text::TrialsPerLevel, Text::LadderDescription, count);
+        drawLadderCount(canvas, LadderTrialCount, Text::TrialsPerLevel, Text::LadderDescription, validLadderCount);
     } else {
         canvas.label(t(Text::RandomDescription), rect(65, 340, 650, 22), Font::Small, colors.muted);
     }
@@ -1232,9 +1303,8 @@ void App::hearingSetup(Canvas& canvas) {
     difficultyChoices(canvas, settings.hearingDifficulty);
     const bool ladder = settings.hearingDifficulty == Difficulty::Ladder;
     if (ladder) {
-        const auto count = validHearingLadderCount ? std::optional<std::size_t>{settings.hearingTrialsPerFrequency} : std::nullopt;
         drawLadderCount(canvas, HearingLadderTrialCount, Text::HearingTrialsPerFrequency,
-                        Text::HearingLadderDescription, count);
+                        Text::HearingLadderDescription, validHearingLadderCount);
     } else {
         canvas.label(t(Text::HearingRandomDescription), rect(65, 340, 650, 22), Font::Small, colors.muted);
     }
@@ -1984,8 +2054,8 @@ void App::sessionOptions(Canvas& canvas) {
     choice(canvas, {ShuffleTracksOption, rect(66, 343, 652, 59), ControlRole::Checkbox, settings.shuffleTracks},
            t(Text::ShuffleTracks), t(Text::ShuffleTracksHelp));
     canvas.stroke(66, 411, 718, 411, colors.line);
-    canvas.label(t(Text::AudioCacheLimit), rect(75, 427, 290, 35), Font::Bold);
-    drawNumberStepper(canvas, CacheLimitEdit, cacheLimitStepper, draftCacheLimitMiB);
+    canvas.label(t(Text::AudioCacheLimit), rect(75, 427, 315, 35), Font::Bold);
+    drawNumberInput(canvas, CacheLimitEdit, cacheLimitArea, draftCacheLimitMiB.has_value());
     button(canvas, ApplyCacheLimit, rect(602, 427, 116, 35), t(Text::ApplyCacheLimit), Style::Primary,
            draftCacheLimitMiB && *draftCacheLimitMiB != settings.cacheLimitMiB);
     const auto help = draftCacheLimitMiB ? std::wstring(t(Text::AudioCacheLimitHelp))
@@ -2417,19 +2487,6 @@ void App::click(int id) {
     case LadderTrialCount: case HearingLadderTrialCount: case CacheLimitEdit:
         SetFocus(numberEditFor(id));
         break;
-    case DecreaseLadderCount: case IncreaseLadderCount:
-        if (panel != Panel::Main || active || hearingActive) break;
-        if (settings.mode == Mode::HearingRange && settings.hearingDifficulty == Difficulty::Ladder) {
-            stepNumber(hearingLadderCountEdit, ladderCountStepper, settings.hearingTrialsPerFrequency, id);
-        } else if (settings.mode != Mode::HearingRange && settings.difficulty == Difficulty::Ladder) {
-            stepNumber(ladderCountEdit, ladderCountStepper, settings.trialsPerLevel, id);
-        }
-        break;
-    case DecreaseCacheLimit: case IncreaseCacheLimit:
-        if (panel == Panel::Preferences && preferencePage == PreferencePage::Session) {
-            stepNumber(cacheLimitEdit, cacheLimitStepper, draftCacheLimitMiB.value_or(settings.cacheLimitMiB), id);
-        }
-        break;
     case TogglePractice: if (!active) { settings.practice = !settings.practice; save(); } break;
     case RestartOnFinishOption:
         settings.restartOnFinish = !settings.restartOnFinish;
@@ -2675,22 +2732,36 @@ void App::key(int code, bool repeat) {
 }
 
 void App::paint() {
-    const auto setEditVisible = [&](HWND edit, bool show) {
-        if (!edit || show == (IsWindowVisible(edit) != FALSE)) return;
-        if (!show && GetFocus() == edit) SetFocus(window);
-        ShowWindow(edit, show ? SW_SHOWNA : SW_HIDE);
+    const auto setInputVisible = [&](const NumberInput& input, bool show) {
+        for (const auto child : {input.edit, input.spinner}) {
+            if (!child || show == ((GetWindowLongPtrW(child, GWL_STYLE) & WS_VISIBLE) != 0)) continue;
+            if (!show && GetFocus() == child) SetFocus(window);
+            ShowWindow(child, show ? SW_SHOWNA : SW_HIDE);
+        }
     };
     const bool setupVisible = panel == Panel::Main && !active && !hearingActive;
     const bool hearingMode = settings.mode == Mode::HearingRange;
-    setEditVisible(ladderCountEdit, setupVisible && !hearingMode && settings.difficulty == Difficulty::Ladder);
-    setEditVisible(hearingLadderCountEdit, setupVisible && hearingMode && settings.hearingDifficulty == Difficulty::Ladder);
-    setEditVisible(cacheLimitEdit, panel == Panel::Preferences && preferencePage == PreferencePage::Session);
+    setInputVisible(ladderCount, setupVisible && !hearingMode && settings.difficulty == Difficulty::Ladder);
+    setInputVisible(hearingLadderCount, setupVisible && hearingMode && settings.hearingDifficulty == Difficulty::Ladder);
+    setInputVisible(cacheLimit, panel == Panel::Preferences && preferencePage == PreferencePage::Session);
     PAINTSTRUCT paintInfo {};
     HDC target = BeginPaint(window, &paintInfo);
     RECT client {};
     GetClientRect(window, &client);
     HDC memory = CreateCompatibleDC(target);
-    HBITMAP bitmap = CreateCompatibleBitmap(target, client.right, client.bottom);
+    void* pixels = nullptr;
+    HBITMAP bitmap = nullptr;
+    if (acrylicBackdrop && client.right > 0 && client.bottom > 0) {
+        BITMAPINFO info {};
+        info.bmiHeader.biSize = sizeof(info.bmiHeader);
+        info.bmiHeader.biWidth = client.right;
+        info.bmiHeader.biHeight = -client.bottom;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+        bitmap = CreateDIBSection(target, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+    }
+    if (!bitmap) bitmap = CreateCompatibleBitmap(target, client.right, client.bottom);
     if (memory && bitmap) {
         SelectObject(memory, bitmap);
         SelectObject(memory, GetStockObject(DC_BRUSH));
@@ -2706,6 +2777,11 @@ void App::paint() {
         Canvas canvas(memory, fonts, colors);
         draw(canvas);
         RestoreDC(memory, -1);
+        if (pixels) {
+            GdiFlush();
+            tintBackdropPixels(static_cast<std::uint32_t*>(pixels), client.right, client.bottom, acrylicMargins(window),
+                               colors.background, backdropOpacity);
+        }
         BitBlt(target, 0, 0, client.right, client.bottom, memory, 0, 0, SRCCOPY);
     }
     if (memory) DeleteDC(memory);
@@ -2728,11 +2804,15 @@ LRESULT App::message(UINT message, WPARAM wParam, LPARAM lParam) {
     switch (message) {
     case WM_SIZE:
         layoutNumberEdits();
+        if (acrylicBackdrop) {
+            const auto margins = acrylicMargins(window);
+            if (FAILED(DwmExtendFrameIntoClientArea(window, &margins))) acrylicBackdrop = setAcrylicBackdrop(window, false);
+        }
         dirty = true;
         InvalidateRect(window, nullptr, FALSE);
         return 0;
     case WM_SETTINGCHANGE: updateLanguage(); updateAppearance(); dirty = true; return 0;
-    case WM_THEMECHANGED: case WM_SYSCOLORCHANGE: updateAppearance(); return 0;
+    case WM_THEMECHANGED: case WM_SYSCOLORCHANGE: case WM_DWMCOMPOSITIONCHANGED: updateAppearance(); return 0;
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: paint(); return 0;
     case WM_TIMER: poll(); return 0;
@@ -2749,6 +2829,21 @@ LRESULT App::message(UINT message, WPARAM wParam, LPARAM lParam) {
         if (HIWORD(wParam) == EN_SETFOCUS) focused = id;
         dirty = true;
         return 0;
+    }
+    case WM_NOTIFY: {
+        const auto header = reinterpret_cast<const NMHDR*>(lParam);
+        if (!header || header->code != UDN_DELTAPOS) break;
+        const int delta = reinterpret_cast<const NMUPDOWN*>(lParam)->iDelta;
+        if (header->hwndFrom == ladderCount.spinner) {
+            stepNumber(ladderCount.edit, settings.trialsPerLevel, 1, Session::maxTrialsPerLevel, delta);
+        } else if (header->hwndFrom == hearingLadderCount.spinner) {
+            stepNumber(hearingLadderCount.edit, settings.hearingTrialsPerFrequency, 1, HearingSession::maxTrialsPerFrequency, delta);
+        } else if (header->hwndFrom == cacheLimit.spinner) {
+            stepNumber(cacheLimit.edit, draftCacheLimitMiB.value_or(settings.cacheLimitMiB), 0, maxCacheLimitMiB, delta);
+        } else {
+            break;
+        }
+        return TRUE;
     }
     case WM_CTLCOLOREDIT:
         if (isNumberEdit(reinterpret_cast<HWND>(lParam))) {
@@ -2812,6 +2907,7 @@ LRESULT App::message(UINT message, WPARAM wParam, LPARAM lParam) {
 }
 
 int App::run(HINSTANCE instance, int show) {
+    const CommonControlsTheme controlsTheme(instance);
     WNDCLASSEXW windowClass {};
     windowClass.cbSize = sizeof(windowClass);
     windowClass.lpfnWndProc = procedure;
@@ -2837,15 +2933,28 @@ int App::run(HINSTANCE instance, int show) {
         desktop.left + (workW - outerW) / 2, desktop.top + (workH - outerH) / 2,
         outerW, outerH, nullptr, nullptr, instance, this);
     if (!created) return 1;
-    const auto numberEdit = [&](int id, std::size_t value) {
-        return CreateWindowExW(0, L"EDIT", std::to_wstring(value).c_str(),
+    const INITCOMMONCONTROLSEX commonControls {sizeof(INITCOMMONCONTROLSEX), ICC_UPDOWN_CLASS};
+    const bool spinnersAvailable = InitCommonControlsEx(&commonControls) != FALSE;
+    const auto numberInput = [&](int id, std::size_t value) {
+        NumberInput input;
+        input.edit = CreateWindowExW(0, L"EDIT", std::to_wstring(value).c_str(),
             WS_CHILD | WS_TABSTOP | ES_CENTER | ES_NUMBER | ES_AUTOHSCROLL, 0, 0, 0, 0, created,
             reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), instance, nullptr);
+        if (!spinnersAvailable || !input.edit) return input;
+        input.spinner = CreateWindowExW(0, UPDOWN_CLASSW, nullptr, WS_CHILD | UDS_ARROWKEYS | UDS_HOTTRACK,
+            0, 0, 0, 0, created, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id + 1000)), instance, nullptr);
+        if (input.spinner) {
+            SendMessageW(input.spinner, UDM_SETBUDDY, reinterpret_cast<WPARAM>(input.edit), 0);
+            // Use relative spin events to keep the edit's validation and support the full cache limit range.
+            SendMessageW(input.spinner, UDM_SETRANGE32, static_cast<WPARAM>(-1), 1);
+            SendMessageW(input.spinner, UDM_SETPOS32, 0, 0);
+        }
+        return input;
     };
-    ladderCountEdit = numberEdit(LadderTrialCount, settings.trialsPerLevel);
-    hearingLadderCountEdit = numberEdit(HearingLadderTrialCount, settings.hearingTrialsPerFrequency);
-    cacheLimitEdit = numberEdit(CacheLimitEdit, settings.cacheLimitMiB);
-    if (!ladderCountEdit || !hearingLadderCountEdit || !cacheLimitEdit) {
+    ladderCount = numberInput(LadderTrialCount, settings.trialsPerLevel);
+    hearingLadderCount = numberInput(HearingLadderTrialCount, settings.hearingTrialsPerFrequency);
+    cacheLimit = numberInput(CacheLimitEdit, settings.cacheLimitMiB);
+    if (!ladderCount.edit || !hearingLadderCount.edit || !cacheLimit.edit) {
         DestroyWindow(created);
         return 1;
     }
@@ -2869,8 +2978,8 @@ int App::run(HINSTANCE instance, int show) {
             }
             if (msg.wParam == VK_RETURN) {
                 if (!repeat) {
-                    if (msg.hwnd != cacheLimitEdit && panel == Panel::Main) click(Start);
-                    else if (msg.hwnd == cacheLimitEdit && panel == Panel::Preferences && preferencePage == PreferencePage::Session) {
+                    if (msg.hwnd != cacheLimit.edit && panel == Panel::Main) click(Start);
+                    else if (msg.hwnd == cacheLimit.edit && panel == Panel::Preferences && preferencePage == PreferencePage::Session) {
                         click(ApplyCacheLimit);
                     }
                 }

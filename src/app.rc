@@ -1,3 +1,5 @@
 #include "resource.h"
+#include <windows.h>
 
 IDI_GOLDEN_EAR ICON "golden-ear.ico"
+IDR_CONTROLS_MANIFEST RT_MANIFEST "app.manifest"
