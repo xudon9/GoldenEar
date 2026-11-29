@@ -156,7 +156,8 @@ enum Control {
     ProfileBase = 140, CodecBase = 160, LadderTrialCount = 170, AccentColorButton, ResetAccentColor, OpenWaveforms,
     CacheLimitEdit, ApplyCacheLimit, HearingReference, HearingPlay, HearingZero, HearingOne, HearingTwo, HearingThree, HearingNext,
     HearingLadderTrialCount,
-    HearingFrequencyBase = 190
+    HearingFrequencyBase = 190,
+    DecreaseLadderCount = 210, IncreaseLadderCount, DecreaseCacheLimit, IncreaseCacheLimit
 };
 
 enum class Panel { Main, Library, Preferences };
@@ -184,6 +185,14 @@ struct Hit {
     ControlRole role = ControlRole::Action;
     bool checked = false;
     int group = 0;
+};
+
+struct NumberStepper {
+    RECT editArea;
+    int decrease;
+    int increase;
+    std::size_t minimum;
+    std::size_t maximum;
 };
 
 HFONT createIconFont(const wchar_t* family) {
@@ -631,7 +640,8 @@ private:
     void draw(Canvas& canvas);
     void setup(Canvas& canvas);
     void difficultyChoices(Canvas& canvas, Difficulty difficulty);
-    void drawLadderCount(Canvas& canvas, int id, Text label, Text help, bool valid);
+    void drawLadderCount(Canvas& canvas, int id, Text label, Text help, std::optional<std::size_t> count);
+    void drawNumberStepper(Canvas& canvas, int editId, const NumberStepper& stepper, std::optional<std::size_t> value);
     void listening(Canvas& canvas);
     void results(Canvas& canvas);
     void hearingSetup(Canvas& canvas);
@@ -673,6 +683,7 @@ private:
     void layoutNumberEdits();
     void readLadderCount(HWND edit, unsigned& savedCount, bool& valid);
     void readCacheLimit();
+    void stepNumber(HWND edit, const NumberStepper& stepper, std::size_t value, int id);
     std::wstring_view t(Text id) const { return locale.get(id); }
     std::wstring profileLabel(const Profile& profile) const;
     std::wstring_view scenarioLabel(const Profile& profile) const;
@@ -768,8 +779,12 @@ private:
     static constexpr int timelineStart = 82;
     static constexpr int timelineEnd = 702;
     static constexpr RECT seekArea = rect(timelineStart - 5, 398, timelineEnd - timelineStart + 11, 51);
-    static constexpr RECT ladderCountArea = rect(635, 340, 82, 27);
-    static constexpr RECT cacheLimitArea = rect(443, 427, 145, 35);
+    static constexpr NumberStepper ladderCountStepper {
+        rect(631, 340, 53, 27), DecreaseLadderCount, IncreaseLadderCount, 1, Session::maxTrialsPerLevel
+    };
+    static constexpr NumberStepper cacheLimitStepper {
+        rect(410, 427, 145, 35), DecreaseCacheLimit, IncreaseCacheLimit, 0, maxCacheLimitMiB
+    };
 };
 
 App::App() {
@@ -893,9 +908,9 @@ void App::layoutNumberEdits() {
         const int y = layout.y + MulDiv((area.top + area.bottom - 20) / 2, layout.h, height);
         MoveWindow(edit, x, y, MulDiv(area.right - area.left - 8, layout.w, width), MulDiv(20, layout.h, height), TRUE);
     };
-    place(ladderCountEdit, ladderCountArea, 0);
-    place(hearingLadderCountEdit, ladderCountArea, 0);
-    place(cacheLimitEdit, cacheLimitArea, secondaryPanelOffset);
+    place(ladderCountEdit, ladderCountStepper.editArea, 0);
+    place(hearingLadderCountEdit, ladderCountStepper.editArea, 0);
+    place(cacheLimitEdit, cacheLimitStepper.editArea, secondaryPanelOffset);
 }
 
 void App::readLadderCount(HWND edit, unsigned& savedCount, bool& valid) {
@@ -921,6 +936,15 @@ void App::readCacheLimit() {
         draftCacheLimitMiB = parseCacheLimit(std::wstring_view(input, length));
     }
     dirty = true;
+}
+
+void App::stepNumber(HWND edit, const NumberStepper& stepper, std::size_t value, int id) {
+    if (id == stepper.increase) {
+        if (value < stepper.maximum) ++value;
+    } else if (value > stepper.minimum) {
+        --value;
+    }
+    SetWindowTextW(edit, std::to_wstring(value).c_str());
 }
 
 void App::button(Canvas& canvas, int id, RECT area, std::wstring_view label, Style style, bool enabled, Font font) {
@@ -1046,13 +1070,25 @@ void App::difficultyChoices(Canvas& canvas, Difficulty difficulty) {
                    difficulty == Difficulty::Ladder, DifficultyBase}, t(Text::Ladder));
 }
 
-void App::drawLadderCount(Canvas& canvas, int id, Text label, Text help, bool valid) {
-    const auto message = valid ? std::wstring(t(help)) : locale.format(Text::TrialsPerLevelInvalid, Session::maxTrialsPerLevel);
-    canvas.label(message, rect(65, 340, 365, 27), Font::Small, valid ? colors.muted : colors.errorColor);
-    canvas.label(t(label), rect(435, 340, 188, 27), Font::Body, colors.textColor, DT_RIGHT);
-    const auto border = !valid ? colors.errorColor : focused == id ? colors.accent : colors.line;
-    canvas.box(ladderCountArea, colors.raised, border, 7);
-    hits.push_back({id, ladderCountArea});
+void App::drawNumberStepper(Canvas& canvas, int editId, const NumberStepper& stepper, std::optional<std::size_t> value) {
+    const auto area = stepper.editArea;
+    const int h = area.bottom - area.top;
+    constexpr int buttonWidth = 29;
+    constexpr int gap = 4;
+    button(canvas, stepper.decrease, rect(area.left - gap - buttonWidth, area.top, buttonWidth, h), L"−",
+           Style::Quiet, !value || *value > stepper.minimum);
+    const auto border = !value ? colors.errorColor : focused == editId ? colors.accent : colors.line;
+    canvas.box(area, colors.raised, border, 7);
+    hits.push_back({editId, area});
+    button(canvas, stepper.increase, rect(area.right + gap, area.top, buttonWidth, h), L"+",
+           Style::Quiet, !value || *value < stepper.maximum);
+}
+
+void App::drawLadderCount(Canvas& canvas, int id, Text label, Text help, std::optional<std::size_t> count) {
+    const auto message = count ? std::wstring(t(help)) : locale.format(Text::TrialsPerLevelInvalid, Session::maxTrialsPerLevel);
+    canvas.label(message, rect(65, 340, 340, 27), Font::Small, count ? colors.muted : colors.errorColor);
+    canvas.label(t(label), rect(413, 340, 173, 27), Font::Body, colors.textColor, DT_RIGHT);
+    drawNumberStepper(canvas, id, ladderCountStepper, count);
 }
 
 void App::setup(Canvas& canvas) {
@@ -1071,7 +1107,8 @@ void App::setup(Canvas& canvas) {
     difficultyChoices(canvas, settings.difficulty);
     const bool ladder = settings.difficulty == Difficulty::Ladder;
     if (ladder) {
-        drawLadderCount(canvas, LadderTrialCount, Text::TrialsPerLevel, Text::LadderDescription, validLadderCount);
+        const auto count = validLadderCount ? std::optional<std::size_t>{settings.trialsPerLevel} : std::nullopt;
+        drawLadderCount(canvas, LadderTrialCount, Text::TrialsPerLevel, Text::LadderDescription, count);
     } else {
         canvas.label(t(Text::RandomDescription), rect(65, 340, 650, 22), Font::Small, colors.muted);
     }
@@ -1195,8 +1232,9 @@ void App::hearingSetup(Canvas& canvas) {
     difficultyChoices(canvas, settings.hearingDifficulty);
     const bool ladder = settings.hearingDifficulty == Difficulty::Ladder;
     if (ladder) {
+        const auto count = validHearingLadderCount ? std::optional<std::size_t>{settings.hearingTrialsPerFrequency} : std::nullopt;
         drawLadderCount(canvas, HearingLadderTrialCount, Text::HearingTrialsPerFrequency,
-                        Text::HearingLadderDescription, validHearingLadderCount);
+                        Text::HearingLadderDescription, count);
     } else {
         canvas.label(t(Text::HearingRandomDescription), rect(65, 340, 650, 22), Font::Small, colors.muted);
     }
@@ -1946,10 +1984,8 @@ void App::sessionOptions(Canvas& canvas) {
     choice(canvas, {ShuffleTracksOption, rect(66, 343, 652, 59), ControlRole::Checkbox, settings.shuffleTracks},
            t(Text::ShuffleTracks), t(Text::ShuffleTracksHelp));
     canvas.stroke(66, 411, 718, 411, colors.line);
-    canvas.label(t(Text::AudioCacheLimit), rect(75, 427, 353, 35), Font::Bold);
-    const auto border = !draftCacheLimitMiB ? colors.errorColor : focused == CacheLimitEdit ? colors.accent : colors.line;
-    canvas.box(cacheLimitArea, colors.raised, border, 5);
-    hits.push_back({CacheLimitEdit, cacheLimitArea});
+    canvas.label(t(Text::AudioCacheLimit), rect(75, 427, 290, 35), Font::Bold);
+    drawNumberStepper(canvas, CacheLimitEdit, cacheLimitStepper, draftCacheLimitMiB);
     button(canvas, ApplyCacheLimit, rect(602, 427, 116, 35), t(Text::ApplyCacheLimit), Style::Primary,
            draftCacheLimitMiB && *draftCacheLimitMiB != settings.cacheLimitMiB);
     const auto help = draftCacheLimitMiB ? std::wstring(t(Text::AudioCacheLimitHelp))
@@ -2380,6 +2416,19 @@ void App::click(int id) {
     case Import: importTracks(); break;
     case LadderTrialCount: case HearingLadderTrialCount: case CacheLimitEdit:
         SetFocus(numberEditFor(id));
+        break;
+    case DecreaseLadderCount: case IncreaseLadderCount:
+        if (panel != Panel::Main || active || hearingActive) break;
+        if (settings.mode == Mode::HearingRange && settings.hearingDifficulty == Difficulty::Ladder) {
+            stepNumber(hearingLadderCountEdit, ladderCountStepper, settings.hearingTrialsPerFrequency, id);
+        } else if (settings.mode != Mode::HearingRange && settings.difficulty == Difficulty::Ladder) {
+            stepNumber(ladderCountEdit, ladderCountStepper, settings.trialsPerLevel, id);
+        }
+        break;
+    case DecreaseCacheLimit: case IncreaseCacheLimit:
+        if (panel == Panel::Preferences && preferencePage == PreferencePage::Session) {
+            stepNumber(cacheLimitEdit, cacheLimitStepper, draftCacheLimitMiB.value_or(settings.cacheLimitMiB), id);
+        }
         break;
     case TogglePractice: if (!active) { settings.practice = !settings.practice; save(); } break;
     case RestartOnFinishOption:
