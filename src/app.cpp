@@ -1185,12 +1185,12 @@ void App::results(Canvas& canvas) {
             const auto& score = session->scores[i];
             const double p = score.adjustedP(session->enabled.size());
             const auto evidence = evidenceLevel(p);
-            const bool aboveChance = evidence != EvidenceLevel::Inconclusive;
-            canvas.label(std::to_wstring(score.correct) + L" / " + std::to_wstring(score.total), rect(933, y + 2, 81, 27), Font::Mono, colors.textColor, DT_CENTER);
-            canvas.label(percent(score.correct, score.total), rect(933, y + 26, 81, 19), Font::Small, colors.muted, DT_CENTER);
+            const bool aboveChance = p < evidenceThreshold;
+            canvas.label(std::to_wstring(score.correct) + L" / " + std::to_wstring(score.total), rect(933, y + 1, 81, 16), Font::Mono, colors.textColor, DT_CENTER);
+            canvas.label(percent(score.correct, score.total), rect(933, y + 17, 81, 14), Font::Small, colors.muted, DT_CENTER);
             canvas.label(locale.pValue(p), rect(1016, y + 2, 100, 27), Font::Mono,
                          aboveChance ? colors.accent : colors.textColor, DT_RIGHT);
-            canvas.label(locale.evidenceLabel(evidence), rect(991, y + 26, 125, 19), Font::Small,
+            canvas.label(locale.evidenceLabel(evidence), rect(936, y + 31, 180, 17), Font::Small,
                          aboveChance ? colors.accent : colors.muted, DT_RIGHT);
         } else {
             canvas.label(L"—", rect(933, y + 4, 81, 30), Font::Mono, colors.muted, DT_CENTER);
@@ -1351,9 +1351,9 @@ void App::hearingResults(Canvas& canvas) {
         if (score && score->accuracy.total) {
             const double p = score->accuracy.adjustedP(hearing->frequencyCount());
             const auto evidence = evidenceLevel(p);
-            const bool aboveChance = evidence != EvidenceLevel::Inconclusive;
+            const bool aboveChance = p < evidenceThreshold;
             canvas.label(locale.pValue(p), pArea, Font::Small, aboveChance ? colors.accent : colors.textColor, DT_RIGHT);
-            canvas.label(locale.evidenceLabel(evidence), rect(986, y + 13, 130, 14), Font::Small,
+            canvas.label(locale.evidenceLabel(evidence), rect(936, y + 14, 180, 13), Font::Small,
                          aboveChance ? colors.accent : colors.muted, DT_RIGHT);
         } else {
             canvas.label(L"—", pArea, Font::Small, colors.muted, DT_RIGHT);

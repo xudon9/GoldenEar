@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <vector>
 
 namespace {
@@ -96,9 +97,9 @@ std::wstring Localizer::pValue(double value) const {
     auto label = value < veryStrongEvidenceThreshold ? std::format(L"p < {:.3f}", veryStrongEvidenceThreshold) :
         std::format(L"p = {:.3f}", value);
     // Make a rounded value at a threshold agree with the label based on the full precision.
-    for (const double threshold : {evidenceThreshold, strongEvidenceThreshold, veryStrongEvidenceThreshold}) {
-        if (value > threshold && value - threshold <= 0.0005 && label == std::format(L"p = {:.3f}", threshold)) {
-            label[2] = L'>';
+    for (const double threshold : {littleEvidenceThreshold, evidenceThreshold, strongEvidenceThreshold, veryStrongEvidenceThreshold}) {
+        if (value != threshold && std::abs(value - threshold) < 0.001 && label == std::format(L"p = {:.3f}", threshold)) {
+            label[2] = value < threshold ? L'<' : L'>';
             break;
         }
     }
@@ -107,6 +108,7 @@ std::wstring Localizer::pValue(double value) const {
 }
 
 std::wstring_view Localizer::evidenceLabel(EvidenceLevel level) const {
-    constexpr std::array labels {Text::Inconclusive, Text::Evidence, Text::StrongEvidence, Text::VeryStrongEvidence};
+    constexpr std::array labels {Text::LittleEvidence, Text::WeakOrInconclusiveEvidence, Text::Evidence,
+                                 Text::StrongEvidence, Text::VeryStrongEvidence};
     return get(labels[static_cast<std::size_t>(level)]);
 }

@@ -40,7 +40,7 @@ Choose **Random** to test every selected frequency once per round in shuffled or
 
 Every trial independently plays **no sound**, **one beep**, **two beeps**, or **three beeps**, each with a 25% chance. Once the 1.2-second clip ends, submit your count with **J**, **K**, **L**, or **;**, respectively. Use Space to play or advance. Replaying a trial plays the same count.
 
-Results show exact counts out of all answers, false alarms out of silent trials, and an anytime-valid p-value against 25% guessing, adjusted across all selected frequencies. A frequency counts as detected at adjusted p ≤ 0.05 when you have correctly identified at least two distinct counts at that frequency.
+Results show exact counts out of all answers, false alarms out of silent trials, and an anytime-valid p-value against 25% guessing, adjusted across all selected frequencies. A frequency counts as detected at adjusted p < 0.05 when you have correctly identified at least two distinct counts at that frequency.
 
 The age labels are published estimates of typical upper frequency limits for age groups. For example, 16.7 kHz is the reference for ages 30–39. The test measures audibility at a single playback level through your own equipment, so the labels provide population context and the result describes your listening setup. [Lawton, HSE report CRR 343/2001, Table 15](https://eprints.soton.ac.uk/10750/) · [UK Health Protection Agency, Table 2.5](https://assets.publishing.service.gov.uk/media/5a7dfba8ed915d74e33ef48e/RCE-14_for_web_with_security.pdf)
 
@@ -52,8 +52,9 @@ Hearing Range and the codec tests show the adjusted p-value alongside an evidenc
 | --- | --- |
 | p ≤ 0.001 | Very strong evidence |
 | 0.001 < p ≤ 0.01 | Strong evidence |
-| 0.01 < p ≤ 0.05 | Evidence |
-| p > 0.05 | Inconclusive |
+| 0.01 < p < 0.05 | Evidence |
+| 0.05 ≤ p < 0.10 | Weak or inconclusive evidence |
+| p ≥ 0.10 | Little evidence |
 
 ## Bluetooth presets
 

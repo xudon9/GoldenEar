@@ -51,7 +51,13 @@ void testLanguages() {
             spanish.pValue(0.0011) == L"p > 0,001" && english.pValue(0.0106) == L"p = 0.011" &&
             english.pValue(0.001) == L"p = 0.001" && english.pValue(0.0009) == L"p < 0.001",
             "P-value rounding must preserve the side of each evidence threshold");
-    require(english.evidenceLabel(EvidenceLevel::Inconclusive) == L"Inconclusive" &&
+    require(english.pValue(0.0499) == L"p < 0.050" && english.pValue(0.05) == L"p = 0.050" &&
+            spanish.pValue(0.0999) == L"p < 0,100" && english.pValue(0.10) == L"p = 0.100" &&
+            english.pValue(0.1001) == L"p > 0.100" && english.pValue(0.0495) != L"p = 0.050" &&
+            english.pValue(0.0995) != L"p = 0.100",
+            "P-values rounded to 0.05 and 0.10 must display which side of the cutoff they are on");
+    require(english.evidenceLabel(EvidenceLevel::Little) == L"Little evidence" &&
+            english.evidenceLabel(EvidenceLevel::WeakOrInconclusive) == L"Weak or inconclusive evidence" &&
             english.evidenceLabel(EvidenceLevel::Evidence) == L"Evidence" &&
             english.evidenceLabel(EvidenceLevel::Strong) == L"Strong evidence" &&
             english.evidenceLabel(EvidenceLevel::VeryStrong) == L"Very strong evidence",
@@ -189,10 +195,12 @@ void testSessions() {
 }
 
 void testEvidence() {
-    require(evidenceLevel(0.0501) == EvidenceLevel::Inconclusive && evidenceLevel(0.05) == EvidenceLevel::Evidence &&
+    require(evidenceLevel(1.0) == EvidenceLevel::Little && evidenceLevel(0.10) == EvidenceLevel::Little &&
+            evidenceLevel(0.0999) == EvidenceLevel::WeakOrInconclusive && evidenceLevel(0.05) == EvidenceLevel::WeakOrInconclusive &&
+            evidenceLevel(0.0499) == EvidenceLevel::Evidence &&
             evidenceLevel(0.0101) == EvidenceLevel::Evidence && evidenceLevel(0.01) == EvidenceLevel::Strong &&
             evidenceLevel(0.0011) == EvidenceLevel::Strong && evidenceLevel(0.001) == EvidenceLevel::VeryStrong,
-            "P-value cutoffs must include their upper endpoints and use full precision");
+            "P-value cutoffs must use full precision and apply the correct equality rules");
     Score score;
     require(score.adjustedP(1) == 1.0, "Zero answers must give no statistical evidence");
     score.record(true);

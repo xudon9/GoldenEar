@@ -42,7 +42,7 @@ struct HearingScore {
 
     bool detected(std::size_t familySize) const {
         // Correctly distinguishing two counts rules out a single repeated answer, even without a silent trial.
-        return std::popcount(correctCounts) >= 2 && accuracy.adjustedP(familySize) <= evidenceThreshold;
+        return std::popcount(correctCounts) >= 2 && accuracy.adjustedP(familySize) < evidenceThreshold;
     }
 };
 
