@@ -2,6 +2,10 @@
 
 Golden Ear is a native Windows application for blind listening tests. Use ABX or Identify Hi-Fi to compare lossless recordings with MP3, AAC, LDAC, aptX HD, or SBC. Use Hearing Range to test which frequencies you can detect on your current audio setup. [Product requirements](PRD.md)
 
+## Download for Windows
+
+Download the Windows AMD64 ZIP, extract the entire archive, and run `golden-ear.exe`. The ZIP includes FFmpeg with LAME and the sample recordings. The release also provides the corresponding FFmpeg and LAME source archives, licenses, and build script. [GitHub Releases](https://github.com/xudon9/GoldenEar/releases)
+
 ## Build and run
 
 Use Windows C11 and C++20 compilers and CMake. Put `ffmpeg.exe` on `PATH` or set `GOLDEN_EAR_FFMPEG` to its full executable path. Use an FFmpeg build that includes `libmp3lame`, AAC, aptX HD, and SBC. Golden Ear builds the LDAC encoder and decoder from the included sources. [FFmpeg encoder documentation](https://ffmpeg.org/ffmpeg-codecs.html) · [LDAC sources and licenses](third_party/ldac/README.md)

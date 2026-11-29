@@ -7,6 +7,7 @@
 #include <commdlg.h>
 #include <commctrl.h>
 #include <dwmapi.h>
+#include <shellapi.h>
 #include <shlobj.h>
 #include <windowsx.h>
 
@@ -185,13 +186,13 @@ enum Control {
     RestartOnFinishOption = 110, ShuffleTracksOption, BackToSetup, ClearEncodedAudioCache, RandomSong, PickTrackBase = 120,
     ProfileBase = 140, CodecBase = 160, LadderTrialCount = 170, AccentColorButton, ResetAccentColor, OpenWaveforms,
     CacheLimitEdit, ApplyCacheLimit, HearingReference, HearingPlay, HearingZero, HearingOne, HearingTwo, HearingThree, HearingNext,
-    HearingLadderTrialCount,
+    HearingLadderTrialCount, OpenProject, OpenReleases, OpenRecordingCredits,
     HearingFrequencyBase = 190
 };
 
 enum class Panel { Main, Library, Preferences };
-enum class PreferencePage { Appearance, Language, Shortcuts, Session };
-constexpr std::array preferencePages {Text::Appearance, Text::Language, Text::Shortcuts, Text::SessionOptions};
+enum class PreferencePage { Appearance, Language, Shortcuts, Session, About };
+constexpr std::array preferencePages {Text::Appearance, Text::Language, Text::Shortcuts, Text::SessionOptions, Text::About};
 constexpr std::array<std::wstring_view, codecs.size()> codecNames {L"MP3", L"AAC", L"LDAC", L"aptX HD", L"SBC"};
 constexpr std::array scenarioNames {Text::AacEveryday, Text::AacHigherRate, Text::LdacMetro, Text::LdacCafe,
     Text::LdacStudy, Text::AptxHome, Text::SbcBasic, Text::SbcHigh};
@@ -204,7 +205,7 @@ enum class TransportIcon { Play, Pause, Rewind, FastForward };
 // These glyphs are shared by Segoe Fluent Icons and Segoe MDL2 Assets.
 enum class ActionIcon : wchar_t {
     Settings = L'\uE713', Repertoire = L'\uE90B', Import = L'\uE8B5', Play = L'\uE768', Next = L'\uE72A', Back = L'\uE72B',
-    Delete = L'\uE74D', Shuffle = L'\uE8B1', Home = L'\uE80F'
+    Delete = L'\uE74D', Shuffle = L'\uE8B1', Home = L'\uE80F', OpenLink = L'\uE8A7'
 };
 enum class ControlRole { Action, Checkbox, Radio };
 
@@ -725,6 +726,8 @@ private:
     void shortcuts(Canvas& canvas);
     void languages(Canvas& canvas);
     void sessionOptions(Canvas& canvas);
+    void about(Canvas& canvas);
+    void openLink(const wchar_t* url);
     void button(Canvas& canvas, int id, RECT area, std::wstring_view label, Style style = Style::Normal,
                 bool enabled = true, Font font = Font::Bold);
     void iconButton(Canvas& canvas, int id, RECT area, ActionIcon icon, std::wstring_view label,
@@ -2021,9 +2024,12 @@ void App::library(Canvas& canvas) {
 void App::preferences(Canvas& canvas) {
     canvas.label(t(Text::Preferences), rect(65, 128, 640, 47), Font::Hero);
     canvas.stroke(66, 227, 718, 227, colors.line);
-    for (int i = 0; i < static_cast<int>(preferencePages.size()); ++i) {
+    constexpr int tabCount = static_cast<int>(preferencePages.size());
+    constexpr int tabGap = 8;
+    constexpr int tabStep = (652 + tabGap) / tabCount;
+    for (int i = 0; i < tabCount; ++i) {
         const int id = PreferenceBase + i;
-        const auto area = rect(66 + i * 165, 187, 157, 40);
+        const auto area = rect(66 + i * tabStep, 187, tabStep - tabGap, 40);
         const bool open = static_cast<int>(preferencePage) == i;
         const bool hot = PtInRect(&area, pointer);
         const auto fill = hot ? colors.raised : colors.surface;
@@ -2037,6 +2043,26 @@ void App::preferences(Canvas& canvas) {
     case PreferencePage::Language: languages(canvas); break;
     case PreferencePage::Shortcuts: shortcuts(canvas); break;
     case PreferencePage::Session: sessionOptions(canvas); break;
+    case PreferencePage::About: about(canvas); break;
+    }
+}
+
+void App::about(Canvas& canvas) {
+    canvas.icon(headerIcon ? headerIcon : reinterpret_cast<HICON>(GetClassLongPtrW(window, GCLP_HICON)), rect(66, 263, 64, 64));
+    canvas.label(L"Golden Ear", rect(146, 262, 572, 39), Font::Title);
+    canvas.label(locale.format(Text::AboutVersion, std::wstring_view(GOLDEN_EAR_VERSION)),
+                 rect(147, 301, 571, 25), Font::Body, colors.muted);
+    canvas.paragraph(t(Text::AboutDescription), rect(66, 352, 652, 50), Font::Body, colors.textColor);
+    canvas.stroke(66, 419, 718, 419, colors.line);
+    canvas.paragraph(t(Text::AboutAudio), rect(66, 444, 652, 48), Font::Body);
+    iconButton(canvas, OpenProject, rect(66, 507, 212, 42), ActionIcon::OpenLink, t(Text::GitHubProject), Style::Quiet);
+    iconButton(canvas, OpenReleases, rect(286, 507, 212, 42), ActionIcon::OpenLink, t(Text::GitHubReleases), Style::Quiet);
+    iconButton(canvas, OpenRecordingCredits, rect(506, 507, 212, 42), ActionIcon::OpenLink, t(Text::RecordingCredits), Style::Quiet);
+}
+
+void App::openLink(const wchar_t* url) {
+    if (reinterpret_cast<INT_PTR>(ShellExecuteW(window, L"open", url, nullptr, nullptr, SW_SHOWNORMAL)) <= 32) {
+        status = t(Text::OpenLinkError);
     }
 }
 
@@ -2476,6 +2502,9 @@ void App::click(int id) {
         panel = Panel::Preferences;
         capturing = -1;
         break;
+    case OpenProject: openLink(L"https://github.com/xudon9/GoldenEar"); break;
+    case OpenReleases: openLink(L"https://github.com/xudon9/GoldenEar/releases"); break;
+    case OpenRecordingCredits: openLink(L"https://github.com/xudon9/GoldenEar/blob/main/assets/tracks/LICENSE.md"); break;
     case Import: importTracks(); break;
     case LadderTrialCount: case HearingLadderTrialCount: case CacheLimitEdit:
         SetFocus(numberEditFor(id));

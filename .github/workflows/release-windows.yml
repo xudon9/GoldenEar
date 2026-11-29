@@ -1,0 +1,136 @@
+name: Release Windows AMD64
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  ffmpeg:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Install the AMD64 cross-compiler and assembler
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y gcc-mingw-w64-x86-64-win32 nasm
+      - name: Build FFmpeg and LAME
+        run: bash scripts/build-ffmpeg-win64.sh ffmpeg-build
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: ffmpeg-win-amd64
+          path: ffmpeg-build
+          if-no-files-found: error
+          overwrite: true
+
+  windows:
+    needs: ffmpeg
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: ffmpeg-win-amd64
+          path: ffmpeg-build
+      - name: Build Golden Ear
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cmake -S . -B build -G 'Visual Studio 17 2022' -A x64 -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+          $versionLine = (Select-String -Path build/CMakeCache.txt -Pattern '^CMAKE_PROJECT_VERSION:STATIC=').Line
+          $tag = 'v' + $versionLine.Split('=')[1]
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne $tag) {
+            throw "Tag $env:GITHUB_REF_NAME does not match the app version $tag."
+          }
+          "GOLDEN_EAR_RELEASE_TAG=$tag" >> $env:GITHUB_ENV
+          cmake --build build --config Release --parallel
+          ctest --test-dir build -C Release -R '^golden-ear-core$' --no-tests=error --output-on-failure
+      - name: Package the Windows ZIP and dependency sources
+        run: |
+          New-Item -ItemType Directory -Path stage, dist | Out-Null
+          Copy-Item build/Release/golden-ear.exe, build/Release/tracks, build/Release/licenses -Destination stage -Recurse
+          Copy-Item ffmpeg-build/bin/* -Destination stage
+          Copy-Item ffmpeg-build/licenses/* -Destination stage/licenses
+          @'
+          Extract the entire ZIP and run golden-ear.exe.
+
+          FFmpeg and the LAME MP3 encoder are included under their respective
+          GNU Lesser General Public Licenses. See the licenses folder and the
+          matching FFmpeg sources ZIP under Assets on the GitHub release page.
+          The tracks folder contains the bundled recordings and their credits.
+          '@ | Set-Content stage/README.txt
+          Compress-Archive -Path stage/* -DestinationPath "dist/GoldenEar-$env:GOLDEN_EAR_RELEASE_TAG-windows-amd64.zip"
+          Compress-Archive -Path ffmpeg-build/sources/* -DestinationPath "dist/GoldenEar-$env:GOLDEN_EAR_RELEASE_TAG-ffmpeg-sources.zip"
+      - name: Verify the extracted portable build
+        run: |
+          $package = Join-Path $env:RUNNER_TEMP 'Golden Ear unpacked'
+          Expand-Archive "dist/GoldenEar-$env:GOLDEN_EAR_RELEASE_TAG-windows-amd64.zip" $package
+          foreach ($file in Get-ChildItem "$package/*" -Include '*.exe', '*.dll') {
+            $pe = [IO.File]::ReadAllBytes($file.FullName)
+            $machine = [BitConverter]::ToUInt16($pe, [BitConverter]::ToInt32($pe, 0x3c) + 4)
+            if ($machine -ne 0x8664) { throw "$($file.Name) is not AMD64." }
+          }
+          Copy-Item build/Release/golden-ear-tests.exe $package
+          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
+          $env:GOLDEN_EAR_FFMPEG = $null
+          $env:GOLDEN_EAR_HOME = Join-Path $env:RUNNER_TEMP 'Golden Ear settings'
+          Set-Location $env:RUNNER_TEMP
+          & "$package/golden-ear-tests.exe" --audio
+          if ($LASTEXITCODE -ne 0) { throw 'Bundled FFmpeg failed the codec tests.' }
+          & "$package/ffmpeg.exe" -nostdin -v error -i "$package/tracks/goldberg-aria.flac" -t 0.1 -c:a pcm_f32le -f f32le NUL
+          if ($LASTEXITCODE -ne 0) { throw 'Bundled FFmpeg could not decode the bundled FLAC.' }
+          $app = Start-Process -FilePath "$package/golden-ear.exe" -WorkingDirectory $env:RUNNER_TEMP -WindowStyle Hidden -PassThru
+          try {
+            if ($app.WaitForExit(3000)) { throw "Golden Ear exited on launch with code $($app.ExitCode)." }
+          } finally {
+            if (!$app.HasExited) { $app.Kill(); $app.WaitForExit() }
+          }
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: golden-ear-release
+          path: dist/*.zip
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: windows
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: golden-ear-release
+          path: dist
+      - name: Publish the verified assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          binary="GoldenEar-$tag-windows-amd64.zip"
+          sources="GoldenEar-$tag-ffmpeg-sources.zip"
+          if ! gh release view "$tag" --json isDraft --jq .isDraft > release-state; then
+            cat > release-notes.md <<EOF
+          Download **$binary**, extract the whole ZIP, and run **golden-ear.exe**.
+
+          Includes ABX, Identify Hi-Fi, Hearing Range, and the About page under Preferences. The Windows AMD64 bundle includes the sample recordings and [FFmpeg](https://ffmpeg.org/) with LAME. Both dependencies are distributed under their respective LGPL terms. [Matching dependency sources](https://github.com/$GH_REPO/releases/download/$tag/$sources).
+          EOF
+            gh release create "$tag" --verify-tag --draft --title "Golden Ear $tag" --notes-file release-notes.md
+          elif [[ $(cat release-state) == false ]]; then
+            gh release view "$tag" --json assets --jq '.assets[].name' | grep -Fx "$binary"
+            gh release view "$tag" --json assets --jq '.assets[].name' | grep -Fx "$sources"
+            exit 0
+          fi
+          gh release upload "$tag" "dist/$binary" "dist/$sources" --clobber
+          gh release edit "$tag" --draft=false --latest

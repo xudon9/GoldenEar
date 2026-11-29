@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(GoldenEar LANGUAGES C CXX RC)
+project(GoldenEar VERSION 0.1.0 LANGUAGES C CXX RC)
 
 add_library(golden-ear-ldac STATIC
   third_party/ldac/encoder/src/ldaclib.c
@@ -21,6 +21,7 @@ target_compile_definitions(golden-ear-core PUBLIC UNICODE _UNICODE NOMINMAX WIN3
 target_link_libraries(golden-ear-core PUBLIC winmm PRIVATE golden-ear-ldac)
 
 add_executable(golden-ear WIN32 src/app.cpp src/app.rc)
+target_compile_definitions(golden-ear PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:GOLDEN_EAR_VERSION=L\"${PROJECT_VERSION}\">")
 target_include_directories(golden-ear PRIVATE
   "$<$<COMPILE_LANGUAGE:RC>:${CMAKE_CURRENT_SOURCE_DIR}/assets>"
   "$<$<COMPILE_LANGUAGE:RC>:${CMAKE_CURRENT_SOURCE_DIR}/src>")
