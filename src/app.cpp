@@ -29,6 +29,7 @@ namespace {
 
 constexpr int width = 1180;
 constexpr int height = 740;
+constexpr long long seekStepSeconds = 5;
 
 struct Palette {
     COLORREF background, surface, raised, hovered, line;
@@ -198,7 +199,7 @@ constexpr std::array scenarioNames {Text::AacEveryday, Text::AacHigherRate, Text
 std::wstring_view codecName(Codec codec) { return codecNames[static_cast<std::size_t>(codec)]; }
 enum class ThemeSetting { System, Light, Dark };
 enum class Font { Small, Body, Bold, Title, Hero, Sample, Mono, Chinese, Icon, Count };
-enum class Style { Normal, Primary, Selected, Quiet };
+enum class Style { Normal, Primary, Selected, Quiet, Flat };
 enum class TransportIcon { Play, Pause, Rewind, FastForward };
 // These glyphs are shared by Segoe Fluent Icons and Segoe MDL2 Assets.
 enum class ActionIcon : wchar_t {
@@ -639,22 +640,17 @@ public:
 
         const int direction = icon == TransportIcon::Rewind ? -1 : 1;
         const auto point = [&](int dx, int dy) -> POINT { return {x + direction * dx, y + dy}; };
-        const POINT curve[] {
-            point(10, -3), point(12, 3), point(8, 11), point(0, 11),
-            point(-7, 11), point(-11, 6), point(-11, 0),
-            point(-11, -6), point(-6, -10), point(1, -10)
-        };
-        if (const auto pen = CreatePen(PS_SOLID, 2, color)) {
-            const auto previous = SelectObject(dc, pen);
-            PolyBezier(dc, curve, static_cast<DWORD>(std::size(curve)));
+        const POINT curve[] {point(-12, -4), point(-6, -15), point(5, -15), point(12, -5)};
+        const POINT arrow[] {point(12, -12), point(12, -5), point(5, -5)};
+        const auto pen = CreatePen(PS_SOLID, 2, color);
+        const auto previous = pen ? SelectObject(dc, pen) : nullptr;
+        PolyBezier(dc, curve, static_cast<DWORD>(std::size(curve)));
+        Polyline(dc, arrow, static_cast<int>(std::size(arrow)));
+        if (pen) {
             SelectObject(dc, previous);
             DeleteObject(pen);
-        } else {
-            PolyBezier(dc, curve, static_cast<DWORD>(std::size(curve)));
         }
-        const POINT arrow[] {point(6, -10), point(0, -14), point(0, -6)};
-        Polygon(dc, arrow, static_cast<int>(std::size(arrow)));
-        label(L"5", rect(x - 7, y - 7, 14, 16), Font::Small, color, DT_CENTER);
+        label(std::to_wstring(seekStepSeconds), rect(x - 12, y - 2, 24, 20), Font::Bold, color, DT_CENTER);
     }
 
     bool hasActionIcons() const { return fonts[static_cast<std::size_t>(Font::Icon)] != nullptr; }
@@ -1081,6 +1077,7 @@ COLORREF App::buttonFace(Canvas& canvas, int id, RECT area, Style style, bool en
     COLORREF border = colors.line;
     COLORREF ink = enabled ? colors.textColor : colors.disabled;
     if (style == Style::Quiet) fill = hot ? colors.raised : colors.surface;
+    if (style == Style::Flat && !hot) border = fill;
     if (style == Style::Selected && enabled) {
         fill = hot ? colors.selectedHover : colors.selected;
         border = colors.selectedBorder;
@@ -1459,11 +1456,7 @@ void App::sample(Canvas& canvas, int side, RECT area) {
     if (enabled) hits.push_back({id, area});
     canvas.label(std::wstring(1, sideName(side)), rect(area.left + 18, area.top + 10, 86, 60), Font::Sample,
                  on ? colors.selectedText : enabled ? colors.textColor : colors.muted);
-    const auto key = keyName(settings.keys[HearA + side], locale);
-    const int keyWidth = key.size() > 3 ? 69 : 30;
-    const int keyX = area.right - keyWidth - 14;
-    canvas.box(rect(keyX, area.top + 16, keyWidth, 24), on ? colors.selected : colors.surface, border, 6);
-    canvas.label(key, rect(keyX + 3, area.top + 16, keyWidth - 6, 23), Font::Small, on ? colors.selectedText : colors.muted, DT_CENTER);
+    canvas.keycap(keyName(settings.keys[HearA + side], locale), area.right - 14, area.top + 16, on, border);
     std::wstring label(t(side == 2 ? Text::UnknownSample : Text::ReferenceSample));
     std::wstring_view scenario;
     const auto& trial = session->trial;
@@ -1560,7 +1553,7 @@ void App::transport(Canvas& canvas, Player::State state) {
     const PlaybackButton* hoveredControl = nullptr;
     const PlaybackButton* focusedControl = nullptr;
     for (const auto& control : controls) {
-        const auto style = control.id == PlayPause ? Style::Primary : Style::Normal;
+        const auto style = control.id == PlayPause ? Style::Primary : Style::Flat;
         const auto ink = buttonFace(canvas, control.id, control.area, style, ready);
         canvas.transportIcon(control.icon, control.area, ink);
         if (ready && PtInRect(&control.area, pointer)) hoveredControl = &control;
@@ -2565,7 +2558,8 @@ void App::click(int id) {
     case ClearLoop: if (active && audio) setLoop({}); break;
     case PlayPause: if (active && audio) player.toggle(); break;
     case Rewind: case FastForward:
-        movePlayhead(static_cast<long long>(player.state().position) + (id == Rewind ? -5LL : 5LL) * player.sampleRate());
+        movePlayhead(static_cast<long long>(player.state().position) +
+                     (id == Rewind ? -seekStepSeconds : seekStepSeconds) * player.sampleRate());
         break;
     case SelectA: case SelectB: case SelectX: choose(id - SelectA); break;
     case Toggle: choose(1 - lastAB); break;
