@@ -1,14 +1,17 @@
 # Golden Ear
 
-Golden Ear is a native Windows application for blind listening tests. Use ABX or Identify Hi-Fi to compare lossless recordings with MP3, AAC, LDAC, aptX HD, or SBC. Use Hearing Range to test which frequencies you can detect on your current audio setup. [Product requirements](PRD.md)
+Golden Ear is a native Windows application for blind listening tests. Use ABX or Identify Hi-Fi to compare lossless tracks with MP3, AAC, LDAC, aptX HD, or SBC. Use Hearing Range to test which frequencies you can detect on your current audio setup. [Product requirements](PRD.md)
 
 ## Download for Windows
 
-Download the Windows AMD64 ZIP, extract the entire archive, and run `golden-ear.exe`. The ZIP includes FFmpeg with LAME and the sample recordings. The release also provides the corresponding FFmpeg and LAME source archives, licenses, and build script. [GitHub Releases](https://github.com/xudon9/GoldenEar/releases)
+Choose a Windows AMD64 ZIP, extract the entire archive, and run `golden-ear.exe`. Both ZIPs include the bundled tracks. [GitHub Releases](https://github.com/xudon9/GoldenEar/releases)
+
+- **With FFmpeg** includes FFmpeg with LAME for codec tests. The release includes the dependency sources and build script as a separate download.
+- **Without FFmpeg** uses an existing `ffmpeg.exe` on PATH for codec tests. You can also select its location under **Preferences → Audio → Browse for FFmpeg**.
 
 ## Build and run
 
-Use Windows C11 and C++20 compilers and CMake. Put `ffmpeg.exe` on `PATH` or set `GOLDEN_EAR_FFMPEG` to its full executable path. Use an FFmpeg build that includes `libmp3lame`, AAC, aptX HD, and SBC. Golden Ear builds the LDAC encoder and decoder from the included sources. [FFmpeg encoder documentation](https://ffmpeg.org/ffmpeg-codecs.html) · [LDAC sources and licenses](third_party/ldac/README.md)
+Use Windows C11 and C++20 compilers and CMake. Codec tests use an FFmpeg build that includes `libmp3lame`, AAC, aptX HD, and SBC. A path selected under **Preferences → Audio** takes priority. Automatic discovery checks the `GOLDEN_EAR_FFMPEG` override, a bundled copy next to the app, and PATH. Golden Ear builds the LDAC encoder and decoder from the included sources. [FFmpeg encoder documentation](https://ffmpeg.org/ffmpeg-codecs.html) · [LDAC sources and licenses](third_party/ldac/README.md)
 
 From the repository root, configure and build with Visual Studio and the Desktop development with C++ workload.
 
@@ -21,28 +24,28 @@ ctest --test-dir build -C Release --output-on-failure
 
 With MinGW, configure using `cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release`. The executable is `build\golden-ear.exe`. If FFmpeg is on `PATH` at configure time, CTest also runs encode/decode and alignment checks for every preset.
 
-The build copies the recordings and their credits to `tracks` and the LDAC license and notice files to `licenses` next to `golden-ear.exe`. Keep those folders with the executable when distributing it.
+The build copies the bundled tracks and their credits to `tracks` and the LDAC license and notice files to `licenses` next to `golden-ear.exe`. Keep those folders with the executable when distributing it.
 
 ## Run a test
 
-1. Start with the bundled recordings or add your own using **Import audio**. In **Repertoire**, clear **Show bundled tracks** to use only your imports. The app saves this choice, your imported paths, and your test settings in `%LOCALAPPDATA%\GoldenEar\settings.txt`. `GOLDEN_EAR_HOME` overrides that directory.
-2. Choose a test type, select **Random** or **Ladder**, pick one **Compression codec**, and enable one or more of its bitrate presets. For Ladder, set **Trials per level** before starting. The default is 12. Ladder moves up after that many answers at each bitrate and finishes after the final answer at the highest enabled bitrate. Only submitted answers count toward the preset.
-3. Start a session on **Home**. Use the play icon below the waveform to begin and the A, B or X buttons to switch while listening. The curved arrows jump backward or forward five seconds. Submit an answer using the separate A/B answer buttons. The sample cards then show the quality of A and B and, in ABX, which side matches X. **Choose song** opens Repertoire, and **Random song** picks a different track immediately. Before an answer, either action replaces the trial at the same quality. After an answer, it opens the next trial on the new track. **Skip** discards the unanswered trial.
+1. **Home** shows the track for the first trial. Use **Choose track** to pick another track from the **Library**, or **Import tracks** to add your own. When you import several files, the first newly added track is selected for trial one. In the **Library**, clear **Show bundled tracks** to use only your imports. The app saves bundled-track visibility, your imported paths, and your test settings in `%LOCALAPPDATA%\GoldenEar\settings.txt`. `GOLDEN_EAR_HOME` overrides that directory.
+2. Choose a test type, select a codec from the **Compression codec** dropdown, and enable one or more of its bitrate presets. Open **Advanced options** at the bottom of setup to switch from **Ladder** to **Random** or adjust **Trials per level**. Ladder advances after the configured number of answers at each bitrate (12 by default) and finishes after the final answer at the highest enabled bitrate. Only submitted answers count toward the preset.
+3. Start a session on **Home**. Use the play icon below the waveform to begin and the A, B or X buttons to switch while listening. The curved arrows jump backward or forward five seconds. Submit an answer using the separate A/B answer buttons. The sample cards then show the quality of A and B and, in ABX, which side matches X. Above the track title, **Choose track** opens the **Library** and **Random track** picks a different track immediately. Before an answer, either action replaces the trial at the same quality. After an answer, it opens the next trial on the new track. **Skip** discards the unanswered trial.
 4. **Back to setup** ends the current test and keeps its results on **Home** while you choose a new test type. **Finish and restart** starts a fresh session with the same settings and resets the results. To hide the restart action, turn off **Restart after finishing** in **Preferences → Session**. Results show per-profile accuracy and an anytime-valid p-value adjusted across the enabled profiles.
 
-**Shuffle tracks** in **Preferences → Session** selects a different track for new trials when several are available. Turn it off to keep the current track until you choose another one.
+By default, the current track plays until you choose another one. Turn on **Shuffle tracks** in **Preferences → Session** to select a different track after the first trial when several are available.
 
-Consecutive trials with the same track, codec, and bitrate reuse the decoded audio in memory. Golden Ear caches up to 128 MiB of compressed audio by default, evicting the least recently used entries. Change the limit in **Preferences → Session → Audio cache limit**. Lowering the limit frees space immediately, and setting it to 0 disables caching and background encoding. When caching is enabled, returning to a cached track and preset skips encoding, and the next trial’s audio is fetched or encoded in the background while you listen. **Clear audio cache** frees the memory used by saved conversions.
+Consecutive trials with the same track, codec, and bitrate reuse the decoded audio in memory. Golden Ear caches up to 128 MiB of compressed audio by default, evicting the least recently used entries. Change the limit in **Preferences → Session → Audio cache limit**. Lowering the limit frees space immediately, and setting it to 0 disables caching and background encoding. With caching enabled, Golden Ear can encode the first track during setup and the next trial while you listen. **Clear audio cache** frees the memory used by saved conversions.
 
-For a guided comparison, turn on **Practice mode** before starting a session. Each sample shows **Lossless source** or its codec and preset, including X in ABX. Practice results show how many questions you answered at each quality.
+For a guided comparison, turn on **Practice mode** under **Advanced options** before starting a session. Each sample shows **Lossless source** or its codec and preset, including X in ABX. Practice results show how many questions you answered at each quality.
 
 ## Hearing Range
 
 Choose **Hearing Range** on **Home**, then select the frequencies you want to test. Start at low volume and use **Play 1 kHz reference** to set a comfortable listening level. Keep the same volume and output device throughout the test.
 
-Choose **Random** to test every selected frequency once per round in shuffled order for six rounds. Choose **Ladder** to test frequencies in ascending order and set **Trials per frequency** from 1 to 999. Ladder defaults to six. Golden Ear remembers the Hearing Range difficulty and trial count separately from the codec settings.
+**Ladder** is the default. It tests frequencies in ascending order, with **Trials per frequency** set to six by default. Open **Advanced options** to adjust this from 1 to 999 or choose **Random**, which tests every selected frequency once per round in shuffled order for six rounds. Golden Ear remembers the Hearing Range difficulty and trial count separately from the codec settings.
 
-Every trial independently plays **no sound**, **one beep**, **two beeps**, or **three beeps**, each with a 25% chance. Once the 1.2-second clip ends, submit your count with **J**, **K**, **L**, or **;**, respectively. Use Space to play or advance. Replaying a trial plays the same count.
+Every trial independently plays **0 beeps**, **1 beep**, **2 beeps**, or **3 beeps**, each with a 25% chance. Once the 1.2-second clip ends, press **0**, **1**, **2**, or **3** to submit the number of beeps you heard. Use Space to play or advance. Replaying a trial plays the same count.
 
 Results show exact counts out of all answers, false alarms out of silent trials, and an anytime-valid p-value against 25% guessing, adjusted across all selected frequencies. A frequency counts as detected at adjusted p < 0.05 when you have correctly identified at least two distinct counts at that frequency.
 
@@ -79,9 +82,9 @@ Sony’s Best Effort mode can move among LDAC bitrates as the link changes. aptX
 
 ## Repeat a clip
 
-Drag across the waveform to select a passage. You can also place the playhead at each boundary and use **Set loop start** and **Set loop end**, while playing or paused. Golden Ear highlights the selected range and repeats it at the same positions for A, B, and X. Use **Clear loop** to resume playback through the whole track. The loop stays selected between trials on the same song and clears when the song changes.
+Drag across the waveform to select a passage. You can also place the playhead at each boundary and use **Set loop start** and **Set loop end**, while playing or paused. Golden Ear highlights the selected range and repeats it at the same positions for A, B, and X. Use **Clear loop** to resume playback through the whole track. The loop stays selected between trials on the same track and clears when the track changes.
 
-When waveform inspection is allowed, use **View A/B waveforms** to open a resizable detail window. It opens on the whole song or the selected loop section. Use the magnifier buttons or mouse wheel to zoom in and out. Drag either waveform or the bottom scrollbar to pan across the song. Use **Whole song** to reset the range. In ABX, the popup shows A and B. Identify Hi-Fi unlocks the button after the answer.
+Use **View A/B waveforms** below the main waveform to open a resizable detail window. It opens on the whole track or the selected loop section. Use the magnifier buttons or mouse wheel to zoom in and out. Drag either waveform or the bottom scrollbar to pan across the track. Use **Whole track** to reset the range. In ABX, the popup shows A and B. Identify Hi-Fi unlocks the button after the answer.
 
 ## Keyboard controls
 
@@ -97,12 +100,12 @@ On QWERTY, U and I sit above J and K, so you can submit an answer with the same 
 
 Use **Preferences → Shortcuts** to rebind the keys. Tab moves between controls, Enter activates the focused control, and Space toggles a focused checkbox. Use the arrow keys within a group of radio buttons. Tracks up to 15 minutes are supported. Playback uses shared Windows audio output, and the app shows its stream sample rate during each trial.
 
-## Bundled recordings
+## Bundled tracks
 
 - Bach’s *Goldberg Variations*, Aria and Variation 1, performed by Kimiko Ishizaka. Both recordings are CC0 and use 24-bit / 96 kHz FLAC.
 - Beethoven’s *String Quartet No. 6*, first movement, performed by the Musopen String Quartet. The recording is public domain and uses 24-bit / 48 kHz FLAC.
 
-See the [recording credits and licenses](assets/tracks/LICENSE.md) for sources.
+See the [track credits and licenses](assets/tracks/LICENSE.md) for sources.
 
 ## Preferences
 

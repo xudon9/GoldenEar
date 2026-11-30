@@ -92,16 +92,17 @@ struct Trial {
 
 class Session {
 public:
+    static constexpr bool defaultShuffleTracks = false;
     static constexpr unsigned defaultTrialsPerLevel = 12;
     static constexpr unsigned maxTrialsPerLevel = 999;
 
     Session(Mode mode, Difficulty difficulty, std::vector<std::size_t> enabled,
             std::size_t trackCount, std::mt19937_64& random, bool practice = false,
-            bool shuffleTracks = true, std::optional<std::size_t> previousTrack = {},
-            unsigned trialsPerLevel = defaultTrialsPerLevel)
+            bool shuffleTracks = defaultShuffleTracks, std::optional<std::size_t> previousTrack = {},
+            unsigned trialsPerLevel = defaultTrialsPerLevel, std::optional<std::size_t> firstTrack = {})
         : mode(mode), difficulty(difficulty), enabled(std::move(enabled)), trackCount(trackCount), practice(practice),
           shuffleTracks(shuffleTracks), trialsPerLevel(std::clamp(trialsPerLevel, 1U, maxTrialsPerLevel)), random(random) {
-        trial = draw(Advance::Next, ladderIndex, random, previousTrack);
+        trial = draw(Advance::Next, ladderIndex, random, previousTrack, firstTrack);
     }
 
     std::optional<Trial> previewNext() const {

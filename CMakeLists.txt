@@ -27,7 +27,7 @@ target_include_directories(golden-ear PRIVATE
   "$<$<COMPILE_LANGUAGE:RC>:${CMAKE_CURRENT_SOURCE_DIR}/src>")
 set_property(SOURCE src/app.rc PROPERTY OBJECT_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/assets/golden-ear.ico;${CMAKE_CURRENT_SOURCE_DIR}/src/app.manifest")
-target_link_libraries(golden-ear PRIVATE golden-ear-core advapi32 comctl32 comdlg32 shell32 gdi32 user32 ole32 dwmapi uuid)
+target_link_libraries(golden-ear PRIVATE golden-ear-core advapi32 comctl32 comdlg32 shell32 gdi32 user32 ole32 dwmapi imm32 uxtheme uuid)
 add_custom_target(golden-ear-tracks
   COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:golden-ear>/tracks"
   COMMAND ${CMAKE_COMMAND} -E copy_if_different

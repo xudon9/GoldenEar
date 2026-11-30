@@ -54,10 +54,18 @@ jobs:
           "GOLDEN_EAR_RELEASE_TAG=$tag" >> $env:GITHUB_ENV
           cmake --build build --config Release --parallel
           ctest --test-dir build -C Release -R '^golden-ear-core$' --no-tests=error --output-on-failure
-      - name: Package the Windows ZIP and dependency sources
+      - name: Package both Windows ZIPs and the dependency sources
         run: |
           New-Item -ItemType Directory -Path stage, dist | Out-Null
           Copy-Item build/Release/golden-ear.exe, build/Release/tracks, build/Release/licenses -Destination stage -Recurse
+          @'
+          Extract the entire ZIP and run golden-ear.exe.
+
+          For codec tests, install an FFmpeg build with LAME, AAC, aptX HD and SBC
+          support. Add ffmpeg.exe to PATH or select it in Preferences > Audio.
+          The tracks folder contains the bundled recordings and their credits.
+          '@ | Set-Content stage/README.txt
+          Compress-Archive -Path stage/* -DestinationPath "dist/GoldenEar-$env:GOLDEN_EAR_RELEASE_TAG-windows-amd64.zip"
           Copy-Item ffmpeg-build/bin/* -Destination stage
           Copy-Item ffmpeg-build/licenses/* -Destination stage/licenses
           @'
@@ -68,31 +76,41 @@ jobs:
           matching FFmpeg sources ZIP under Assets on the GitHub release page.
           The tracks folder contains the bundled recordings and their credits.
           '@ | Set-Content stage/README.txt
-          Compress-Archive -Path stage/* -DestinationPath "dist/GoldenEar-$env:GOLDEN_EAR_RELEASE_TAG-windows-amd64.zip"
+          Compress-Archive -Path stage/* -DestinationPath "dist/GoldenEar-$env:GOLDEN_EAR_RELEASE_TAG-windows-amd64-with-ffmpeg.zip"
           Compress-Archive -Path ffmpeg-build/sources/* -DestinationPath "dist/GoldenEar-$env:GOLDEN_EAR_RELEASE_TAG-ffmpeg-sources.zip"
-      - name: Verify the extracted portable build
+      - name: Verify both extracted packages
         run: |
-          $package = Join-Path $env:RUNNER_TEMP 'Golden Ear unpacked'
-          Expand-Archive "dist/GoldenEar-$env:GOLDEN_EAR_RELEASE_TAG-windows-amd64.zip" $package
-          foreach ($file in Get-ChildItem "$package/*" -Include '*.exe', '*.dll') {
+          $PSNativeCommandUseErrorActionPreference = $true
+          $bundle = Join-Path $env:RUNNER_TEMP 'Golden Ear with FFmpeg'
+          $standalone = Join-Path $env:RUNNER_TEMP 'Golden Ear without FFmpeg'
+          Expand-Archive "dist/GoldenEar-$env:GOLDEN_EAR_RELEASE_TAG-windows-amd64-with-ffmpeg.zip" $bundle
+          Expand-Archive "dist/GoldenEar-$env:GOLDEN_EAR_RELEASE_TAG-windows-amd64.zip" $standalone
+          if (Test-Path (Join-Path $standalone 'ffmpeg.exe')) { throw 'FFmpeg leaked into the smaller package.' }
+          foreach ($file in Get-ChildItem "$bundle/*", "$standalone/*" -Include '*.exe', '*.dll') {
             $pe = [IO.File]::ReadAllBytes($file.FullName)
             $machine = [BitConverter]::ToUInt16($pe, [BitConverter]::ToInt32($pe, 0x3c) + 4)
             if ($machine -ne 0x8664) { throw "$($file.Name) is not AMD64." }
           }
-          Copy-Item build/Release/golden-ear-tests.exe $package
-          $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
+          Copy-Item build/Release/golden-ear-tests.exe $bundle
+          Copy-Item build/Release/golden-ear-tests.exe $standalone
+          $systemPath = "$env:SystemRoot\System32;$env:SystemRoot"
+          $env:Path = $systemPath
           $env:GOLDEN_EAR_FFMPEG = $null
           $env:GOLDEN_EAR_HOME = Join-Path $env:RUNNER_TEMP 'Golden Ear settings'
           Set-Location $env:RUNNER_TEMP
-          & "$package/golden-ear-tests.exe" --audio
-          if ($LASTEXITCODE -ne 0) { throw 'Bundled FFmpeg failed the codec tests.' }
-          & "$package/ffmpeg.exe" -nostdin -v error -i "$package/tracks/goldberg-aria.flac" -t 0.1 -c:a pcm_f32le -f f32le NUL
-          if ($LASTEXITCODE -ne 0) { throw 'Bundled FFmpeg could not decode the bundled FLAC.' }
-          $app = Start-Process -FilePath "$package/golden-ear.exe" -WorkingDirectory $env:RUNNER_TEMP -WindowStyle Hidden -PassThru
-          try {
-            if ($app.WaitForExit(3000)) { throw "Golden Ear exited on launch with code $($app.ExitCode)." }
-          } finally {
-            if (!$app.HasExited) { $app.Kill(); $app.WaitForExit() }
+          & "$bundle/golden-ear-tests.exe" --audio
+          & "$bundle/ffmpeg.exe" -nostdin -v error -i "$bundle/tracks/goldberg-aria.flac" -t 0.1 -c:a pcm_f32le -f f32le NUL
+          $env:Path = "$bundle;$systemPath"
+          & "$standalone/golden-ear-tests.exe" --audio
+          $env:Path = $systemPath
+          & "$standalone/golden-ear-tests.exe" --audio "$bundle/ffmpeg.exe"
+          foreach ($package in $bundle, $standalone) {
+            $app = Start-Process -FilePath "$package/golden-ear.exe" -WorkingDirectory $env:RUNNER_TEMP -WindowStyle Hidden -PassThru
+            try {
+              if ($app.WaitForExit(3000)) { throw "Golden Ear exited on launch with code $($app.ExitCode)." }
+            } finally {
+              if (!$app.HasExited) { $app.Kill(); $app.WaitForExit() }
+            }
           }
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
@@ -119,18 +137,24 @@ jobs:
         run: |
           tag="$GITHUB_REF_NAME"
           binary="GoldenEar-$tag-windows-amd64.zip"
+          bundle="GoldenEar-$tag-windows-amd64-with-ffmpeg.zip"
           sources="GoldenEar-$tag-ffmpeg-sources.zip"
           if ! gh release view "$tag" --json isDraft --jq .isDraft > release-state; then
             cat > release-notes.md <<EOF
-          Download **$binary**, extract the whole ZIP, and run **golden-ear.exe**.
+          Choose a Windows AMD64 ZIP, extract the whole archive, and run **golden-ear.exe**.
 
-          Includes ABX, Identify Hi-Fi, Hearing Range, and the About page under Preferences. The Windows AMD64 bundle includes the sample recordings and [FFmpeg](https://ffmpeg.org/) with LAME. Both dependencies are distributed under their respective LGPL terms. [Matching dependency sources](https://github.com/$GH_REPO/releases/download/$tag/$sources).
+          - **With FFmpeg** is ready for codec tests after extraction. [$bundle](https://github.com/$GH_REPO/releases/download/$tag/$bundle)
+          - **Without FFmpeg** is smaller. For codec tests, use an existing FFmpeg on PATH or choose ffmpeg.exe in **Preferences → Audio**. [$binary](https://github.com/$GH_REPO/releases/download/$tag/$binary)
+
+          Both ZIPs include the sample recordings and support ABX, Identify Hi-Fi, and Hearing Range.
+          The bundled FFmpeg and LAME are distributed under their respective LGPL terms. [FFmpeg](https://ffmpeg.org/) · [Matching dependency sources](https://github.com/$GH_REPO/releases/download/$tag/$sources)
           EOF
             gh release create "$tag" --verify-tag --draft --title "Golden Ear $tag" --notes-file release-notes.md
           elif [[ $(cat release-state) == false ]]; then
             gh release view "$tag" --json assets --jq '.assets[].name' | grep -Fx "$binary"
+            gh release view "$tag" --json assets --jq '.assets[].name' | grep -Fx "$bundle"
             gh release view "$tag" --json assets --jq '.assets[].name' | grep -Fx "$sources"
             exit 0
           fi
-          gh release upload "$tag" "dist/$binary" "dist/$sources" --clobber
+          gh release upload "$tag" "dist/$binary" "dist/$bundle" "dist/$sources" --clobber
           gh release edit "$tag" --draft=false --latest

@@ -6,10 +6,10 @@ Golden Ear is a local Windows listening lab. Listeners use bundled or imported l
 
 ## Session flow
 
-1. Make bundled public-domain and CC0 recordings available by default and let listeners hide them in the repertoire. Allow listeners to import FLAC or WAV tracks and remove references without changing the source files. Save imported references and bundled-track visibility across launches.
-2. Choose a test type, a difficulty mode, one compression codec and one or more of its presets. Offer an optional Practice mode for any test type. Keep this configuration fixed until the session ends.
-3. Shuffle tracks by default, avoiding immediate repeats when more than one track is available. Offer a setting to keep the current track for new trials and sessions. Randomize which side is lossless and, in ABX, independently randomize whether X is A or B.
-4. Play, pause, seek, switch between versions or listen again before answering. Select listening sources and submit answers using distinct mouse controls or shortcuts. Let the listener skip an unanswered trial. Offer separate actions during the session to select a song in Repertoire or pick a different song at random. Either action replaces an unanswered trial at the same quality or opens the next trial after an answer.
+1. Make bundled public-domain and CC0 tracks available by default and let listeners hide them in the library. Allow listeners to import FLAC or WAV tracks and remove references without changing the source files. Save imported references and bundled-track visibility across launches.
+2. Choose a test type, a difficulty mode, one compression codec and one or more of its presets. List Ladder first and select it by default. Offer an optional Practice mode for any test type. Keep this configuration fixed until the session ends.
+3. Keep the current track for new trials and sessions by default. Offer a setting to shuffle tracks, avoiding immediate repeats when more than one track is available. Randomize which side is lossless and, in ABX, independently randomize whether X is A or B.
+4. Play, pause, seek, switch between versions or listen again before answering. Select listening sources and submit answers using distinct mouse controls or shortcuts. Let the listener skip an unanswered trial. Offer separate actions during the session to select a track in the library or pick a different track at random. Either action replaces an unanswered trial at the same quality or opens the next trial after an answer.
 5. Reveal the correct match or the lossless side immediately after submission. Show the codec and preset with the reveal. Let the listener review the answer before starting the next trial. By default, finishing starts a fresh session with the same settings and resets results. Allow the listener to turn off automatic restart and keep results on screen until the next session.
 
 ## Test types
@@ -30,8 +30,8 @@ Golden Ear is a local Windows listening lab. Listeners use bundled or imported l
 | 5 | 48 kHz | 320 kbps |
 
 - Offer AAC-LC, LDAC, aptX HD, and SBC in addition to MP3. Use 48 kHz Bluetooth presets with a listening scenario for each [preset](README.md#bluetooth-presets).
-- **Random** draws uniformly and independently from enabled profiles. Skip draws a new trial. Choosing a different song before answering keeps the current profile.
-- **Ladder** starts with the lowest enabled profile. Set the number of answers per level before starting, with a default of 12. Apply the same count to every enabled profile. Advance to the next enabled profile after the preset number of answers and finish after the final answer at the highest enabled profile. Keep the final answer available for review. Skip gives a fresh trial at the current level. Changing songs before answering keeps the level and selects a different track. Preset order is an estimate of difficulty. Actual audibility depends on the source and listening conditions.
+- **Ladder** starts with the lowest enabled profile. Set the number of answers per level before starting, with a default of 12. Apply the same count to every enabled profile. Advance to the next enabled profile after the preset number of answers and finish after the final answer at the highest enabled profile. Keep the final answer available for review. Skip gives a fresh trial at the current level. Changing tracks before answering keeps the level. Preset order is an estimate of difficulty. Actual audibility depends on the source and listening conditions.
+- **Random** draws uniformly and independently from enabled profiles. Skip draws a new trial. Choosing a different track before answering keeps the current profile.
 
 ## Playback and controls
 

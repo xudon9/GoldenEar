@@ -66,7 +66,8 @@ std::wstring quote(std::wstring_view value) {
     return result;
 }
 
-std::wstring ffmpegPath() {
+std::wstring ffmpegPath(const fs::path& configured) {
+    if (!configured.empty()) return configured.native();
     const DWORD length = GetEnvironmentVariableW(L"GOLDEN_EAR_FFMPEG", nullptr, 0);
     if (length) {
         std::wstring path(length, L'\0');
@@ -96,7 +97,7 @@ std::wstring diagnostic(HANDLE file) {
     return result;
 }
 
-AudioError runFfmpeg(const std::wstring& arguments, std::vector<float>* samples, std::stop_token stop) {
+AudioError runFfmpeg(std::wstring_view executable, const std::wstring& arguments, std::vector<float>* samples, std::stop_token stop) {
     if (stop.stop_requested()) return {AudioIssue::Cancelled, {}};
     SECURITY_ATTRIBUTES inherit {sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
     HANDLE readRaw = nullptr;
@@ -120,7 +121,7 @@ AudioError runFfmpeg(const std::wstring& arguments, std::vector<float>* samples,
     startup.hStdOutput = writeEnd.get();
     startup.hStdError = error.get();
     PROCESS_INFORMATION info {};
-    std::wstring command = quote(ffmpegPath()) + L" -nostdin -hide_banner -loglevel error " + arguments;
+    std::wstring command = quote(executable) + L" -nostdin -hide_banner -loglevel error " + arguments;
     if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED,
                         nullptr, nullptr, &startup, &info)) {
         return {AudioIssue::FfmpegUnavailable, {}};
@@ -173,9 +174,9 @@ AudioError runFfmpeg(const std::wstring& arguments, std::vector<float>* samples,
     return {};
 }
 
-AudioError decode(const fs::path& path, int rate, std::vector<float>& samples, std::stop_token stop,
+AudioError decode(std::wstring_view executable, const fs::path& path, int rate, std::vector<float>& samples, std::stop_token stop,
                   const std::wstring& inputOptions = {}, const std::wstring& filter = {}) {
-    return runFfmpeg(inputOptions + L" -i " + quote(path.wstring()) + L" -map 0:a:0 -t 900.01 " + filter +
+    return runFfmpeg(executable, inputOptions + L" -i " + quote(path.wstring()) + L" -map 0:a:0 -t 900.01 " + filter +
                      L" -ac 2 -ar " + std::to_wstring(rate) + L" -c:a pcm_f32le -f f32le pipe:1", &samples, stop);
 }
 
@@ -188,9 +189,10 @@ std::wstring pcmFormat(int rate) {
     return L" -f f32le -ar " + std::to_wstring(rate) + L" -ac 2 ";
 }
 
-AudioError encodeLdac(const fs::path& track, const Profile& profile, const fs::path& output, std::stop_token stop) {
+AudioError encodeLdac(std::wstring_view executable, const fs::path& track, const Profile& profile,
+                      const fs::path& output, std::stop_token stop) {
     TempFile pcm;
-    if (auto error = runFfmpeg(L"-y -i " + quote(track.wstring()) + L" -map 0:a:0 -t 900.01" +
+    if (auto error = runFfmpeg(executable, L"-y -i " + quote(track.wstring()) + L" -map 0:a:0 -t 900.01" +
         pcmFormat(profile.sampleRate) + L"-c:a pcm_f32le " + quote(pcm.path.wstring()), nullptr, stop); error) return error;
 
     // The Sony encoder writes shared transform table pointers on every initialization.
@@ -231,7 +233,8 @@ AudioError encodeLdac(const fs::path& track, const Profile& profile, const fs::p
     return encoded ? AudioError {} : AudioError {AudioIssue::Io, {}};
 }
 
-AudioError decodeLdac(const fs::path& path, int codecRate, int rate, std::vector<float>& samples, std::stop_token stop) {
+AudioError decodeLdac(std::wstring_view executable, const fs::path& path, int codecRate, int rate,
+                      std::vector<float>& samples, std::stop_token stop) {
     static std::once_flag tables;
     std::call_once(tables, ldacdecInitTables);
     ldacdec_t decoder {};
@@ -263,11 +266,12 @@ AudioError decodeLdac(const fs::path& path, int codecRate, int rate, std::vector
     if (encoded.bad() || encoded.gcount() != 0) return {AudioIssue::Incomplete, {}};
     decoded.close();
     if (!decoded) return {AudioIssue::Io, {}};
-    return decode(pcm.path, rate, samples, stop, pcmFormat(codecRate));
+    return decode(executable, pcm.path, rate, samples, stop, pcmFormat(codecRate));
 }
 
-AudioError encodeAudio(const fs::path& track, const Profile& profile, const fs::path& output, std::stop_token stop) {
-    if (profile.codec == Codec::Ldac) return encodeLdac(track, profile, output, stop);
+AudioError encodeAudio(std::wstring_view executable, const fs::path& track, const Profile& profile,
+                       const fs::path& output, std::stop_token stop) {
+    if (profile.codec == Codec::Ldac) return encodeLdac(executable, track, profile, output, stop);
     const auto sampleRate = std::to_wstring(profile.sampleRate);
     const auto bitrate = L" -b:a " + std::to_wstring(profile.bitrate) + L"k";
     std::wstring options;
@@ -284,28 +288,29 @@ AudioError encodeAudio(const fs::path& track, const Profile& profile, const fs::
         break;
     case Codec::Ldac: break;
     }
-    return runFfmpeg(L"-y -i " + quote(track.wstring()) + L" -map 0:a:0 -map_metadata -1 -t 900.01 -ac 2 -ar " +
+    return runFfmpeg(executable, L"-y -i " + quote(track.wstring()) + L" -map 0:a:0 -map_metadata -1 -t 900.01 -ac 2 -ar " +
         sampleRate + options + L" " + quote(output.wstring()), nullptr, stop);
 }
 
-AudioError decodeEncoded(const fs::path& path, const Profile& profile, int rate, std::vector<float>& samples,
-                         std::stop_token stop) {
+AudioError decodeEncoded(std::wstring_view executable, const fs::path& path, const Profile& profile, int rate,
+                          std::vector<float>& samples, std::stop_token stop) {
     switch (profile.codec) {
-    case Codec::Ldac: return decodeLdac(path, profile.sampleRate, rate, samples, stop);
+    case Codec::Ldac: return decodeLdac(executable, path, profile.sampleRate, rate, samples, stop);
     case Codec::AptxHd:
-        return decode(path, rate, samples, stop, L"-f aptx_hd -sample_rate " + std::to_wstring(profile.sampleRate),
+        return decode(executable, path, rate, samples, stop, L"-f aptx_hd -sample_rate " + std::to_wstring(profile.sampleRate),
                       L"-af atrim=start_sample=" + std::to_wstring(aptxHdDelay));
     case Codec::Sbc:
-        return decode(path, rate, samples, stop, L"-f sbc", L"-af atrim=start_sample=" + std::to_wstring(sbcDelay));
-    default: return decode(path, rate, samples, stop);
+        return decode(executable, path, rate, samples, stop, L"-f sbc", L"-af atrim=start_sample=" + std::to_wstring(sbcDelay));
+    default: return decode(executable, path, rate, samples, stop);
     }
 }
 
-EncodedAudioCache::Encoded requestEncodedAudio(EncodedAudioCache& cache, const fs::path& track, const Profile& profile, std::stop_token stop,
+EncodedAudioCache::Encoded requestEncodedAudio(EncodedAudioCache& cache, std::wstring_view executable,
+                                               const fs::path& track, const Profile& profile, std::stop_token stop,
                                                std::optional<TempFile>& output, AudioError& error) {
     return cache.getOrEncode(track, profile, [&] {
         output.emplace();
-        error = encodeAudio(track, profile, output->path, stop);
+        error = encodeAudio(executable, track, profile, output->path, stop);
         if (error) return EncodedAudioCache::Bytes {};
         std::ifstream file(output->path, std::ios::binary | std::ios::ate);
         const auto length = static_cast<std::streamoff>(file.tellg());
@@ -387,31 +392,34 @@ WaveformPeak PreparedAudio::waveformPeak(int source, std::size_t begin, std::siz
     return peak;
 }
 
-void prefetchAudio(EncodedAudioCache& cache, const fs::path& track, const Profile& profile, std::stop_token stop) {
+void prefetchAudio(EncodedAudioCache& cache, const fs::path& track, const Profile& profile,
+                   std::stop_token stop, const fs::path& ffmpeg) {
     try {
         if (stop.stop_requested() || !fs::is_regular_file(track)) return;
         std::optional<TempFile> output;
         AudioError error;
-        requestEncodedAudio(cache, track, profile, stop, output, error);
+        requestEncodedAudio(cache, ffmpegPath(ffmpeg), track, profile, stop, output, error);
     } catch (const std::exception&) {
         // Foreground preparation can retry and report errors.
     }
 }
 
-PreparedResult prepareAudio(EncodedAudioCache& cache, const fs::path& track, const Profile& profile, int rate, std::stop_token stop) {
+PreparedResult prepareAudio(EncodedAudioCache& cache, const fs::path& track, const Profile& profile,
+                            int rate, std::stop_token stop, const fs::path& ffmpeg) {
     try {
         if (!fs::is_regular_file(track)) return {{}, {AudioIssue::TrackMissing, {}}};
         auto audio = std::make_shared<PreparedAudio>();
         std::error_code timestampError;
         const auto modified = fs::last_write_time(track, timestampError);
         if (!timestampError) audio->sourceWriteTime = modified;
-        if (auto error = decode(track, rate, audio->samples[0], stop); error) return {{}, std::move(error)};
+        const auto executable = ffmpegPath(ffmpeg);
+        if (auto error = decode(executable, track, rate, audio->samples[0], stop); error) return {{}, std::move(error)};
         if (audio->frames() > static_cast<std::size_t>(rate) * 900) return {{}, {AudioIssue::TrackTooLong, {}}};
         if (audio->frames() == 0) return {{}, {AudioIssue::Empty, {}}};
         std::optional<TempFile> compressed;
         {
             AudioError error;
-            const auto encoded = requestEncodedAudio(cache, track, profile, stop, compressed, error);
+            const auto encoded = requestEncodedAudio(cache, executable, track, profile, stop, compressed, error);
             if (!encoded) {
                 if (error) return {{}, std::move(error)};
                 return {{}, {stop.stop_requested() ? AudioIssue::Cancelled : AudioIssue::Io, {}}};
@@ -425,7 +433,7 @@ PreparedResult prepareAudio(EncodedAudioCache& cache, const fs::path& track, con
                 if (!file) return {{}, {AudioIssue::Io, {}}};
             }
         }
-        if (auto error = decodeEncoded(compressed->path, profile, rate, audio->samples[1], stop); error) {
+        if (auto error = decodeEncoded(executable, compressed->path, profile, rate, audio->samples[1], stop); error) {
             return {{}, std::move(error)};
         }
         if (audio->sourceWriteTime && (fs::last_write_time(track, timestampError) != *audio->sourceWriteTime || timestampError)) {

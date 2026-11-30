@@ -7,10 +7,13 @@
 #include <commdlg.h>
 #include <commctrl.h>
 #include <dwmapi.h>
+#include <imm.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <uxtheme.h>
 #include <windowsx.h>
 
+#include <algorithm>
 #include <bit>
 #include <chrono>
 #include <cstdint>
@@ -21,6 +24,7 @@
 #include <iomanip>
 #include <limits>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <utility>
 
@@ -110,38 +114,26 @@ std::optional<std::size_t> parseCacheLimit(std::basic_string_view<Char> text) {
     return value;
 }
 
-void tintBackdropPixels(std::uint32_t* pixels, int columns, int rows, const MARGINS& margins, COLORREF background, unsigned opacity) {
-    const auto rgb = [](unsigned red, unsigned green, unsigned blue) { return (red << 16) | (green << 8) | blue; };
-    const auto base = rgb(GetRValue(background), GetGValue(background), GetBValue(background));
-    const auto tint = (opacity << 24) | rgb(GetRValue(background) * opacity / 255,
-                                           GetGValue(background) * opacity / 255,
-                                           GetBValue(background) * opacity / 255);
-    // GDI produces RGB pixels. Supply alpha for the extended frame and keep the client area opaque.
-    const auto blendFrame = [&](std::uint32_t* begin, std::uint32_t* end) {
-        for (auto pixel = begin; pixel != end; ++pixel) {
-            *pixel = (*pixel & 0x00ffffffU) == base ? tint : *pixel | 0xff000000U;
-        }
-    };
-    for (int y = 0; y < rows; ++y) {
-        auto* row = pixels + static_cast<std::size_t>(y) * columns;
-        if (y < margins.cyTopHeight || y >= rows - margins.cyBottomHeight) {
-            blendFrame(row, row + columns);
-        } else {
-            auto* start = row + margins.cxLeftWidth;
-            auto* end = row + columns - margins.cxRightWidth;
-            blendFrame(row, start);
-            for (auto pixel = start; pixel != end; ++pixel) *pixel |= 0xff000000U;
-            blendFrame(end, row + columns);
-        }
+constexpr std::uint32_t dibRgb(unsigned red, unsigned green, unsigned blue) {
+    return (red << 16) | (green << 8) | blue;
+}
+
+void tintBackdropPixels(std::span<std::uint32_t> pixels, std::uint32_t base, COLORREF background, unsigned opacity) {
+    const auto tint = (opacity << 24) | dibRgb(GetRValue(background) * opacity / 255,
+                                              GetGValue(background) * opacity / 255,
+                                              GetBValue(background) * opacity / 255);
+    // Keep GDI content opaque and show Acrylic through the untouched background.
+    for (auto& pixel : pixels) {
+        pixel = pixel == base ? tint : pixel | 0xff000000U;
     }
 }
 
-enum class WaveformControl { None, ZoomIn, ZoomOut, WholeSong, Plot, Scrollbar };
+enum class WaveformControl { None, ZoomIn, ZoomOut, WholeTrack, Plot, Scrollbar };
 
 struct WaveformLayout {
     static constexpr RECT zoomIn = rect(16, 12, 38, 34);
     static constexpr RECT zoomOut = rect(60, 12, 38, 34);
-    static constexpr RECT wholeSong = rect(110, 12, 124, 34);
+    static constexpr RECT wholeTrack = rect(110, 12, 124, 34);
     static constexpr int laneGap = 8;
     static constexpr int plotInset = 10;
     RECT plot;
@@ -161,7 +153,7 @@ struct WaveformLayout {
     WaveformControl controlAt(POINT point) const {
         if (PtInRect(&zoomIn, point)) return WaveformControl::ZoomIn;
         if (PtInRect(&zoomOut, point)) return WaveformControl::ZoomOut;
-        if (PtInRect(&wholeSong, point)) return WaveformControl::WholeSong;
+        if (PtInRect(&wholeTrack, point)) return WaveformControl::WholeTrack;
         if (PtInRect(&plot, point)) return WaveformControl::Plot;
         if (PtInRect(&scrollbar, point)) return WaveformControl::Scrollbar;
         return WaveformControl::None;
@@ -170,7 +162,7 @@ struct WaveformLayout {
 
 enum Shortcut { HearA, HearB, HearX, ToggleAB, Play, Back, Forward, AnswerA, AnswerB, KeyCount };
 constexpr std::array<int, KeyCount> defaultKeys {'J', 'K', 'L', VK_OEM_1, VK_SPACE, VK_OEM_COMMA, VK_OEM_PERIOD, 'U', 'I'};
-constexpr std::array<int, maxHearingBeeps + 1> hearingAnswerKeys {'J', 'K', 'L', VK_OEM_1};
+constexpr std::array<int, maxHearingBeeps + 1> hearingAnswerKeys {'0', '1', '2', '3'};
 constexpr std::array<Text, KeyCount> shortcutNames {
     Text::ListenA, Text::ListenB, Text::ListenX, Text::ToggleAB, Text::PlayPause,
     Text::SeekBack, Text::SeekForward, Text::AnswerA, Text::AnswerB
@@ -178,21 +170,22 @@ constexpr std::array<Text, KeyCount> shortcutNames {
 constexpr std::array modeNames {Text::Abx, Text::Identify, Text::HearingRange};
 
 enum Control {
-    Home = 1, Library, Preferences, Import, Start, Finish, Skip, ChooseSong, Next, Retry, Seek,
+    Home = 1, Library, Preferences, Import, Start, Finish, Skip, ChooseTrack, Next, Retry, Seek,
     PlayPause, Rewind, FastForward, SelectA, SelectB, SelectX, Toggle, SubmitA, SubmitB,
-    PreviousPage, NextPage, ResetKeys, ToggleBundled, MarkLoop, ClearLoop, NextAndPlay, TogglePractice,
-    PreferenceBase = 30, ModeBase = 40, DifficultyBase = 50, KeyBase = 70,
+    PreviousPage, NextPage, ResetKeys, ToggleBundled, MarkLoop, ClearLoop, NextAndPlay, TogglePractice, ToggleAdvancedSetup,
+    PreferenceBase = 30, ModeBase = 40, DifficultyBase = 50, CodecPicker = 60, KeyBase = 70,
     ThemeBase = 80, LanguageBase = 90, RemoveBase = 100,
-    RestartOnFinishOption = 110, ShuffleTracksOption, BackToSetup, ClearEncodedAudioCache, RandomSong, PickTrackBase = 120,
-    ProfileBase = 140, CodecBase = 160, LadderTrialCount = 170, AccentColorButton, ResetAccentColor, OpenWaveforms,
+    RestartOnFinishOption = 110, ShuffleTracksOption, BackToSetup, ClearEncodedAudioCache, RandomTrack, PickTrackBase = 120,
+    ProfileBase = 140, LadderTrialCount = 170, AccentColorButton, ResetAccentColor, OpenWaveforms,
     CacheLimitEdit, ApplyCacheLimit, HearingReference, HearingPlay, HearingZero, HearingOne, HearingTwo, HearingThree, HearingNext,
-    HearingLadderTrialCount, OpenProject, OpenReleases, OpenRecordingCredits,
+    HearingLadderTrialCount, OpenProject, OpenReleases, OpenTrackCredits, ChooseFfmpeg, ResetFfmpeg,
     HearingFrequencyBase = 190
 };
 
 enum class Panel { Main, Library, Preferences };
-enum class PreferencePage { Appearance, Language, Shortcuts, Session, About };
-constexpr std::array preferencePages {Text::Appearance, Text::Language, Text::Shortcuts, Text::SessionOptions, Text::About};
+enum class PreferencePage { Appearance, Language, Shortcuts, Session, Audio, About };
+constexpr std::array preferencePages {Text::Appearance, Text::Language, Text::Shortcuts, Text::SessionOptions,
+    Text::AudioSettings, Text::About};
 constexpr std::array<std::wstring_view, codecs.size()> codecNames {L"MP3", L"AAC", L"LDAC", L"aptX HD", L"SBC"};
 constexpr std::array scenarioNames {Text::AacEveryday, Text::AacHigherRate, Text::LdacMetro, Text::LdacCafe,
     Text::LdacStudy, Text::AptxHome, Text::SbcBasic, Text::SbcHigh};
@@ -204,7 +197,7 @@ enum class Style { Normal, Primary, Selected, Quiet, Flat };
 enum class TransportIcon { Play, Pause, Rewind, FastForward };
 // These glyphs are shared by Segoe Fluent Icons and Segoe MDL2 Assets.
 enum class ActionIcon : wchar_t {
-    Settings = L'\uE713', Repertoire = L'\uE90B', Import = L'\uE8B5', Play = L'\uE768', Next = L'\uE72A', Back = L'\uE72B',
+    Settings = L'\uE713', Library = L'\uE90B', Import = L'\uE8B5', Play = L'\uE768', Next = L'\uE72A', Back = L'\uE72B',
     Delete = L'\uE74D', Shuffle = L'\uE8B1', Home = L'\uE80F', OpenLink = L'\uE8A7'
 };
 enum class ControlRole { Action, Checkbox, Radio };
@@ -350,18 +343,18 @@ std::vector<BundledTrack> loadBundledTracks() {
 }
 
 struct Settings {
-    static constexpr auto currentVersion = "GoldenEar14";
+    static constexpr auto currentVersion = "GoldenEar15";
 
     std::vector<fs::path> tracks;
     std::array<int, KeyCount> keys = defaultKeys;
     Mode mode = Mode::Abx;
-    Difficulty difficulty = Difficulty::Random;
+    Difficulty difficulty = Difficulty::Ladder;
     unsigned trialsPerLevel = Session::defaultTrialsPerLevel;
     std::size_t cacheLimitMiB = EncodedAudioCache::defaultByteLimit / bytesPerMiB;
     Codec codec = Codec::Mp3;
     unsigned enabled = (1U << profiles.size()) - 1;
     unsigned hearingEnabled = defaultHearingFrequencies;
-    Difficulty hearingDifficulty = Difficulty::Random;
+    Difficulty hearingDifficulty = Difficulty::Ladder;
     unsigned hearingTrialsPerFrequency = HearingSession::defaultTrialsPerFrequency;
     LanguageSetting language = LanguageSetting::Auto;
     ThemeSetting theme = ThemeSetting::System;
@@ -369,7 +362,8 @@ struct Settings {
     bool includeBundled = true;
     bool practice = false;
     bool restartOnFinish = true;
-    bool shuffleTracks = true;
+    bool shuffleTracks = Session::defaultShuffleTracks;
+    fs::path ffmpeg;
     fs::path file;
 
     void load() {
@@ -389,7 +383,8 @@ struct Settings {
         std::ifstream in(file);
         std::string version;
         if (!(in >> version)) return;
-        const bool hasHearingTrialCount = version == currentVersion;
+        const bool hasFfmpegPath = version == currentVersion;
+        const bool hasHearingTrialCount = hasFfmpegPath || version == "GoldenEar14";
         const bool hasHearingDifficulty = hasHearingTrialCount || version == "GoldenEar13";
         const bool hasHearingRange = hasHearingDifficulty || version == "GoldenEar12";
         const bool hasCacheLimit = hasHearingRange || version == "GoldenEar11";
@@ -461,7 +456,9 @@ struct Settings {
         if (hasHearingDifficulty) {
             int savedHearingDifficulty = 0;
             if (!(in >> savedHearingDifficulty)) return;
-            if (savedHearingDifficulty == static_cast<int>(Difficulty::Ladder)) hearingDifficulty = Difficulty::Ladder;
+            if (savedHearingDifficulty >= 0 && savedHearingDifficulty <= 1) {
+                hearingDifficulty = static_cast<Difficulty>(savedHearingDifficulty);
+            }
         }
         if (hasHearingTrialCount) {
             unsigned savedCount = 0;
@@ -479,11 +476,21 @@ struct Settings {
         legacyDefaults[AnswerA] = '1';
         legacyDefaults[AnswerB] = '2';
         if (read.size() == keys.size() && (hasNewShortcutDefaults || savedKeys != legacyDefaults)) keys = savedKeys;
+        if (hasFfmpegPath) {
+            std::string path;
+            if (!(in >> std::quoted(path))) return;
+            try {
+                fs::path executable(std::u8string(path.begin(), path.end()));
+                if (executable.is_absolute()) ffmpeg = std::move(executable);
+            } catch (const fs::filesystem_error&) {
+                // A malformed FFmpeg path falls back to automatic discovery.
+            }
+        }
         for (std::string path; in >> std::quoted(path);) {
             try {
                 tracks.emplace_back(std::u8string(path.begin(), path.end()));
             } catch (const fs::filesystem_error&) {
-                // A malformed path should not prevent the rest of the repertoire from loading.
+                // A malformed path should not prevent the rest of the library from loading.
             }
         }
     }
@@ -504,6 +511,8 @@ struct Settings {
             << ' ' << hearingTrialsPerFrequency << '\n';
         for (int key : keys) out << key << ' ';
         out << '\n';
+        const auto ffmpegUtf8 = ffmpeg.u8string();
+        out << std::quoted(std::string(ffmpegUtf8.begin(), ffmpegUtf8.end())) << '\n';
         for (const auto& path : tracks) {
             const auto utf8 = path.u8string();
             out << std::quoted(std::string(utf8.begin(), utf8.end())) << '\n';
@@ -534,27 +543,74 @@ struct Layout {
     }
 };
 
-MARGINS acrylicMargins(HWND window) {
-    RECT client {};
-    GetClientRect(window, &client);
-    const auto layout = Layout::forWindow(window);
-    const int side = std::clamp(layout.x + MulDiv(panelArea.left, layout.w, width), 0, static_cast<int>(client.right / 2));
-    const int top = std::clamp(layout.y + MulDiv(panelArea.top, layout.h, height), 0, static_cast<int>(client.bottom));
-    const int bottom = std::clamp(static_cast<int>(client.bottom) - layout.y - MulDiv(panelArea.bottom, layout.h, height),
-                                  0, static_cast<int>(client.bottom) - top);
-    return {side, side, top, bottom};
+RECT startupWindowBounds(DWORD style) {
+    POINT cursor {};
+    GetCursorPos(&cursor);
+    MONITORINFO monitor {};
+    monitor.cbSize = sizeof(monitor);
+    RECT workArea {};
+    if (GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY), &monitor)) {
+        workArea = monitor.rcWork;
+    } else if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0)) {
+        workArea = rect(0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+    }
+
+    RECT frame {};
+    AdjustWindowRectEx(&frame, style, FALSE, 0);
+    const int frameWidth = frame.right - frame.left;
+    const int frameHeight = frame.bottom - frame.top;
+    const auto screen = GetDC(nullptr);
+    const int dpi = screen ? std::max(96, GetDeviceCaps(screen, LOGPIXELSX)) : 96;
+    if (screen) ReleaseDC(nullptr, screen);
+
+    const int workWidth = workArea.right - workArea.left;
+    const int workHeight = workArea.bottom - workArea.top;
+    const int margin = MulDiv(24, dpi, 96);
+    const double scale = std::min({1.45 * dpi / 96.0,
+        std::max(1, workWidth - frameWidth - margin) / static_cast<double>(width),
+        std::max(1, workHeight - frameHeight - margin) / static_cast<double>(height)});
+    const int outerWidth = std::max(1, static_cast<int>(width * scale)) + frameWidth;
+    const int outerHeight = std::max(1, static_cast<int>(height * scale)) + frameHeight;
+    return rect(workArea.left + (workWidth - outerWidth) / 2,
+                workArea.top + (workHeight - outerHeight) / 2, outerWidth, outerHeight);
 }
 
 bool setAcrylicBackdrop(HWND window, bool enabled) {
     auto material = enabled ? DWMSBT_TRANSIENTWINDOW : DWMSBT_NONE;
     const bool supported = SUCCEEDED(DwmSetWindowAttribute(window, DWMWA_SYSTEMBACKDROP_TYPE, &material, sizeof(material)));
-    const MARGINS margins = enabled && supported ? acrylicMargins(window) : MARGINS {};
+    const MARGINS margins = enabled && supported ? MARGINS {-1, -1, -1, -1} : MARGINS {};
     const bool extended = SUCCEEDED(DwmExtendFrameIntoClientArea(window, &margins));
     if (enabled && supported && !extended) {
         material = DWMSBT_NONE;
         DwmSetWindowAttribute(window, DWMWA_SYSTEMBACKDROP_TYPE, &material, sizeof(material));
     }
     return enabled && supported && extended;
+}
+
+LRESULT CALLBACK paintNativeControl(HWND child, UINT message, WPARAM wParam, LPARAM lParam,
+                                    UINT_PTR subclassId, DWORD_PTR acrylic) {
+    if (message == WM_NCDESTROY) RemoveWindowSubclass(child, paintNativeControl, subclassId);
+    if (*reinterpret_cast<const bool*>(acrylic)) {
+        if (message == WM_ERASEBKGND) return 1;
+        if (message == WM_PAINT && wParam == 0) {
+            PAINTSTRUCT paint {};
+            const HDC target = BeginPaint(child, &paint);
+            RECT client {};
+            GetClientRect(child, &client);
+            HDC buffer = nullptr;
+            const auto buffered = BeginBufferedPaint(target, &client, BPBF_TOPDOWNDIB, nullptr, &buffer);
+            DefSubclassProc(child, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(buffered ? buffer : target),
+                            PRF_CLIENT | PRF_ERASEBKGND);
+            if (buffered) {
+                // Standard controls paint RGB only. Keep their text, backgrounds, and arrows opaque on Acrylic.
+                BufferedPaintSetAlpha(buffered, nullptr, 255);
+                EndBufferedPaint(buffered, TRUE);
+            }
+            EndPaint(child, &paint);
+            return 0;
+        }
+    }
+    return DefSubclassProc(child, message, wParam, lParam);
 }
 
 class Canvas {
@@ -698,7 +754,7 @@ public:
 
 private:
     struct EncodedPreparation {
-        std::size_t track;
+        fs::path track;
         std::size_t profile;
         std::future<void> finished;
         std::jthread worker;
@@ -710,8 +766,8 @@ private:
     void paint();
     void draw(Canvas& canvas);
     void setup(Canvas& canvas);
-    void difficultyChoices(Canvas& canvas, Difficulty difficulty);
-    void drawLadderCount(Canvas& canvas, int id, Text label, Text help, bool valid);
+    void advancedSetup(Canvas& canvas, bool hearingMode);
+    void collapseAdvancedSetup();
     void drawNumberInput(Canvas& canvas, int id, RECT area, bool valid);
     void listening(Canvas& canvas);
     void results(Canvas& canvas);
@@ -726,6 +782,7 @@ private:
     void shortcuts(Canvas& canvas);
     void languages(Canvas& canvas);
     void sessionOptions(Canvas& canvas);
+    void audioSettings(Canvas& canvas);
     void about(Canvas& canvas);
     void openLink(const wchar_t* url);
     void button(Canvas& canvas, int id, RECT area, std::wstring_view label, Style style = Style::Normal,
@@ -751,9 +808,13 @@ private:
     void updateLanguage();
     void updateAppearance();
     void chooseAccentColor();
+    void chooseFfmpeg();
+    void setFfmpeg(fs::path executable);
     HWND numberEditFor(int id) const;
     bool isNumberEdit(HWND edit) const { return edit && edit == numberEditFor(GetDlgCtrlID(edit)); }
-    void layoutNumberEdits();
+    void layoutNativeControls();
+    void commitCodecSelection();
+    void restoreCodecSelection();
     void readLadderCount(HWND edit, unsigned& savedCount, bool& valid);
     void readCacheLimit();
     static void stepNumber(HWND edit, std::size_t value, std::size_t minimum, std::size_t maximum, int delta);
@@ -768,12 +829,18 @@ private:
     void importTracks();
     std::size_t bundledTrackCount() const { return settings.includeBundled ? bundledTracks.size() : 0; }
     std::size_t trackCount() const { return bundledTrackCount() + settings.tracks.size(); }
+    int setupOffset() const { return session || hearing ? 0 : secondaryPanelOffset; }
     const fs::path& trackPath(std::size_t index) const;
+    std::wstring trackTitle(std::size_t index) const;
+    std::optional<std::size_t> firstTrackIndex() const;
+    std::optional<Session> makeCodecSession(std::mt19937_64& generator) const;
     void start();
     void advanceTrial(Advance action, bool autoplay = false, std::optional<std::size_t> track = {});
     void prepare(bool autoplay = false, bool reuseAudio = false);
     void loadTrialAudio(bool autoplay);
+    void prefetchFirstAudio();
     void prefetchNextAudio();
+    void scheduleEncode(const std::optional<Trial>& trial);
     void poll();
     void finish(bool restart);
     void playHearing(bool reference = false);
@@ -788,11 +855,12 @@ private:
 
     HWND window = nullptr;
     HICON headerIcon = nullptr;
+    HWND codecPicker = nullptr;
     NumberInput ladderCount;
     NumberInput hearingLadderCount;
     NumberInput cacheLimit;
-    HFONT numberEditFont = nullptr;
-    int numberEditFontHeight = 0;
+    HFONT controlFont = nullptr;
+    int controlFontHeight = 0;
     bool acrylicBackdrop = false;
     unsigned backdropOpacity = 0;
     std::array<HFONT, static_cast<std::size_t>(Font::Count)> fonts {};
@@ -809,7 +877,7 @@ private:
     AudioIssue hearingError = AudioIssue::None;
     bool hearingActive = false;
     bool trialPlayed = false;
-    fs::path lastTrack;
+    fs::path firstTrack;
     Panel panel = Panel::Main;
     PreferencePage preferencePage = PreferencePage::Appearance;
     std::shared_ptr<PreparedAudio> audio;
@@ -835,6 +903,7 @@ private:
     std::optional<std::size_t> loopStart;
     std::optional<std::size_t> draftCacheLimitMiB;
     bool active = false;
+    bool advancedSetupOpen = false;
     bool validLadderCount = true;
     bool validHearingLadderCount = true;
     bool restartPending = false;
@@ -854,7 +923,9 @@ private:
     static constexpr int timelineStart = 82;
     static constexpr int timelineEnd = 702;
     static constexpr RECT seekArea = rect(timelineStart - 5, 398, timelineEnd - timelineStart + 11, 51);
-    static constexpr RECT ladderCountArea = rect(635, 340, 82, 27);
+    static constexpr RECT codecPickerArea = rect(65, 302, 234, 34);
+    static constexpr RECT advancedSetupArea(bool hearingMode) { return rect(65, hearingMode ? 510 : 454, 652, 35); }
+    static constexpr RECT ladderCountArea(bool hearingMode) { return rect(635, advancedSetupArea(hearingMode).bottom + 10, 82, 27); }
     static constexpr RECT cacheLimitArea = rect(408, 427, 180, 35);
 };
 
@@ -949,7 +1020,7 @@ App::~App() {
         preparation.join();
     }
     for (HFONT font : fonts) DeleteObject(font);
-    if (numberEditFont) DeleteObject(numberEditFont);
+    if (controlFont) DeleteObject(controlFont);
     if (headerIcon) DestroyIcon(headerIcon);
 }
 
@@ -962,22 +1033,32 @@ HWND App::numberEditFor(int id) const {
     }
 }
 
-void App::layoutNumberEdits() {
-    if (!ladderCount.edit || !hearingLadderCount.edit || !cacheLimit.edit) return;
+void App::layoutNativeControls() {
+    if (!codecPicker || !ladderCount.edit || !hearingLadderCount.edit || !cacheLimit.edit) return;
     const auto layout = Layout::forWindow(window);
     const int fontHeight = std::max(1, MulDiv(16, layout.h, height));
-    if (fontHeight != numberEditFontHeight) {
+    if (fontHeight != controlFontHeight) {
         const auto font = CreateFontW(-fontHeight, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                                       OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
         if (font) {
-            for (const auto edit : {ladderCount.edit, hearingLadderCount.edit, cacheLimit.edit}) {
-                SendMessageW(edit, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+            for (const auto child : {codecPicker, ladderCount.edit, hearingLadderCount.edit, cacheLimit.edit}) {
+                SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
             }
-            if (numberEditFont) DeleteObject(numberEditFont);
-            numberEditFont = font;
-            numberEditFontHeight = fontHeight;
+            if (controlFont) DeleteObject(controlFont);
+            controlFont = font;
+            controlFontHeight = fontHeight;
         }
     }
+    const int itemHeight = std::max(1, MulDiv(24, layout.h, height));
+    const int fieldHeight = std::max(itemHeight, MulDiv(codecPickerArea.bottom - codecPickerArea.top, layout.h, height) - 6);
+    constexpr int visibleItems = static_cast<int>(std::min<std::size_t>(codecs.size(), 8));
+    const int offset = setupOffset();
+    MoveWindow(codecPicker, layout.x + MulDiv(codecPickerArea.left + offset, layout.w, width),
+               layout.y + MulDiv(codecPickerArea.top, layout.h, height),
+               MulDiv(codecPickerArea.right - codecPickerArea.left, layout.w, width), fieldHeight + visibleItems * itemHeight + 10, TRUE);
+    ComboBox_SetItemHeight(codecPicker, 0, itemHeight);
+    ComboBox_SetItemHeight(codecPicker, -1, fieldHeight);
+
     const auto place = [&](const NumberInput& input, RECT area, int offset) {
         const int x = layout.x + MulDiv(area.left + offset + 4, layout.w, width);
         const int y = layout.y + MulDiv((area.top + area.bottom - 20) / 2, layout.h, height);
@@ -990,9 +1071,24 @@ void App::layoutNumberEdits() {
             MoveWindow(input.spinner, x + innerWidth - spinnerWidth, spinnerY, spinnerWidth, spinnerHeight, TRUE);
         }
     };
-    place(ladderCount, ladderCountArea, 0);
-    place(hearingLadderCount, ladderCountArea, 0);
+    place(ladderCount, ladderCountArea(false), offset);
+    place(hearingLadderCount, ladderCountArea(true), offset);
     place(cacheLimit, cacheLimitArea, secondaryPanelOffset);
+}
+
+void App::commitCodecSelection() {
+    const int selected = ComboBox_GetCurSel(codecPicker);
+    if (selected < 0 || selected >= static_cast<int>(codecs.size()) || settings.codec == codecs[selected]) return;
+    settings.codec = codecs[selected];
+    status.clear();
+    save();
+    prefetchFirstAudio();
+    dirty = true;
+}
+
+void App::restoreCodecSelection() {
+    const auto selected = std::find(codecs.begin(), codecs.end(), settings.codec);
+    ComboBox_SetCurSel(codecPicker, static_cast<int>(selected - codecs.begin()));
 }
 
 void App::readLadderCount(HWND edit, unsigned& savedCount, bool& valid) {
@@ -1114,40 +1210,68 @@ void App::draw(Canvas& canvas) {
     canvas.label(t(Text::Tagline), rect(88, 57, 268, 18), Font::Small, colors.muted);
     iconButton(canvas, Home, rect(607, 26, 170, 40), ActionIcon::Home,
                t(Text::Home), panel == Panel::Main ? Style::Selected : Style::Quiet);
-    iconButton(canvas, Library, rect(789, 26, 170, 40), ActionIcon::Repertoire,
-               t(Text::Repertoire), panel == Panel::Library ? Style::Selected : Style::Quiet);
+    iconButton(canvas, Library, rect(789, 26, 170, 40), ActionIcon::Library,
+               t(Text::Library), panel == Panel::Library ? Style::Selected : Style::Quiet);
     iconButton(canvas, Preferences, rect(971, 26, 170, 40), ActionIcon::Settings,
                t(Text::Preferences), panel == Panel::Preferences ? Style::Selected : Style::Quiet);
     canvas.stroke(39, 91, 1141, 91, colors.line);
-    if (panel == Panel::Main) {
-        canvas.box(panelArea, colors.surface, colors.line, 17);
+    const int offset = panel == Panel::Main ? setupOffset() : secondaryPanelOffset;
+    const auto firstHit = hits.size();
+    canvas.offsetX(offset);
+    pointer.x -= offset;
+    canvas.box(panelArea, colors.surface, colors.line, 17);
+    if (panel == Panel::Library) library(canvas);
+    else if (panel == Panel::Preferences) preferences(canvas);
+    else if (hearingActive) hearingListening(canvas);
+    else if (active) listening(canvas);
+    else setup(canvas);
+    pointer.x += offset;
+    canvas.offsetX(-offset);
+    for (std::size_t i = firstHit; i < hits.size(); ++i) OffsetRect(&hits[i].area, offset, 0);
+
+    if (panel == Panel::Main && (session || hearing)) {
         canvas.box(rect(762, 110, 379, 574), colors.surface, colors.line, 17);
-        if (hearingActive) hearingListening(canvas);
-        else if (active) listening(canvas);
-        else setup(canvas);
-        if (hearing || (!session && settings.mode == Mode::HearingRange)) hearingResults(canvas);
+        if (hearing) hearingResults(canvas);
         else results(canvas);
-    } else {
-        // The secondary tabs share the existing panel layout, centered without the results column.
-        const auto firstHit = hits.size();
-        canvas.offsetX(secondaryPanelOffset);
-        pointer.x -= secondaryPanelOffset;
-        canvas.box(panelArea, colors.surface, colors.line, 17);
-        if (panel == Panel::Library) library(canvas);
-        else preferences(canvas);
-        pointer.x += secondaryPanelOffset;
-        canvas.offsetX(-secondaryPanelOffset);
-        for (std::size_t i = firstHit; i < hits.size(); ++i) OffsetRect(&hits[i].area, secondaryPanelOffset, 0);
     }
     if (!status.empty()) canvas.label(status, rect(40, 697, 1101, 25), Font::Small, colors.muted);
 }
 
-void App::difficultyChoices(Canvas& canvas, Difficulty difficulty) {
-    canvas.label(t(Text::Difficulty), rect(65, 275, 650, 24), Font::Bold);
-    choice(canvas, {DifficultyBase, rect(65, 301, 321, 37), ControlRole::Radio,
-                   difficulty == Difficulty::Random, DifficultyBase}, t(Text::Random));
-    choice(canvas, {DifficultyBase + 1, rect(396, 301, 321, 37), ControlRole::Radio,
-                   difficulty == Difficulty::Ladder, DifficultyBase}, t(Text::Ladder));
+void App::advancedSetup(Canvas& canvas, bool hearingMode) {
+    const auto area = advancedSetupArea(hearingMode);
+    const auto ink = buttonFace(canvas, ToggleAdvancedSetup, area, Style::Quiet, true);
+    canvas.label(t(Text::AdvancedOptions), rect(area.left + 14, area.top, area.right - area.left - 46, area.bottom - area.top),
+                 Font::Bold, ink);
+    const int chevronX = area.right - 19;
+    const int chevronY = (area.top + area.bottom) / 2;
+    const int direction = advancedSetupOpen ? -1 : 1;
+    canvas.stroke(chevronX - 5, chevronY - 2 * direction, chevronX, chevronY + 3 * direction, ink);
+    canvas.stroke(chevronX, chevronY + 3 * direction, chevronX + 6, chevronY - 3 * direction, ink);
+    if (!advancedSetupOpen) return;
+
+    const bool ladder = (hearingMode ? settings.hearingDifficulty : settings.difficulty) == Difficulty::Ladder;
+    const auto countArea = ladderCountArea(hearingMode);
+    const int row = countArea.top - 5;
+    canvas.label(t(Text::Difficulty), rect(65, row, 108, 37), Font::Bold);
+    choice(canvas, {DifficultyBase + 1, rect(177, row, 124, 37), ControlRole::Radio, ladder, DifficultyBase}, t(Text::Ladder));
+    choice(canvas, {DifficultyBase, rect(309, row, 120, 37), ControlRole::Radio, !ladder, DifficultyBase}, t(Text::Random));
+
+    const bool valid = !ladder || (hearingMode ? validHearingLadderCount : validLadderCount);
+    if (ladder) {
+        canvas.label(t(hearingMode ? Text::HearingTrialsPerFrequency : Text::TrialsPerLevel),
+                     rect(435, countArea.top, 188, 27), Font::Body, colors.textColor, DT_RIGHT);
+        drawNumberInput(canvas, hearingMode ? HearingLadderTrialCount : LadderTrialCount, countArea, valid);
+    }
+    const auto help = hearingMode ? (ladder ? Text::HearingLadderDescription : Text::HearingRandomDescription)
+                                  : (ladder ? Text::LadderDescription : Text::RandomDescription);
+    const auto limit = hearingMode ? HearingSession::maxTrialsPerFrequency : Session::maxTrialsPerLevel;
+    const auto message = valid ? std::wstring(t(help)) : locale.format(Text::TrialsPerLevelInvalid, limit);
+    canvas.label(message, rect(65, row + 37, 652, 19), Font::Small, valid ? colors.muted : colors.errorColor);
+
+    if (!hearingMode) {
+        choice(canvas, {TogglePractice, rect(65, row + 58, 652, 48), ControlRole::Checkbox, settings.practice},
+               t(Text::PracticeMode), t(Text::PracticeHelp));
+    }
 }
 
 void App::drawNumberInput(Canvas& canvas, int id, RECT area, bool valid) {
@@ -1156,11 +1280,10 @@ void App::drawNumberInput(Canvas& canvas, int id, RECT area, bool valid) {
     hits.push_back({id, area});
 }
 
-void App::drawLadderCount(Canvas& canvas, int id, Text label, Text help, bool valid) {
-    const auto message = valid ? std::wstring(t(help)) : locale.format(Text::TrialsPerLevelInvalid, Session::maxTrialsPerLevel);
-    canvas.label(message, rect(65, 340, 365, 27), Font::Small, valid ? colors.muted : colors.errorColor);
-    canvas.label(t(label), rect(435, 340, 188, 27), Font::Body, colors.textColor, DT_RIGHT);
-    drawNumberInput(canvas, id, ladderCountArea, valid);
+void App::collapseAdvancedSetup() {
+    advancedSetupOpen = false;
+    if (!validLadderCount) SetWindowTextW(ladderCount.edit, std::to_wstring(settings.trialsPerLevel).c_str());
+    if (!validHearingLadderCount) SetWindowTextW(hearingLadderCount.edit, std::to_wstring(settings.hearingTrialsPerFrequency).c_str());
 }
 
 void App::setup(Canvas& canvas) {
@@ -1176,20 +1299,14 @@ void App::setup(Canvas& canvas) {
     }
     constexpr std::array descriptions {Text::AbxDescription, Text::IdentifyDescription};
     canvas.label(t(descriptions[static_cast<std::size_t>(settings.mode)]), rect(65, 246, 650, 22), Font::Small, colors.muted);
-    difficultyChoices(canvas, settings.difficulty);
-    const bool ladder = settings.difficulty == Difficulty::Ladder;
-    if (ladder) {
-        drawLadderCount(canvas, LadderTrialCount, Text::TrialsPerLevel, Text::LadderDescription, validLadderCount);
-    } else {
-        canvas.label(t(Text::RandomDescription), rect(65, 340, 650, 22), Font::Small, colors.muted);
-    }
-    canvas.label(t(Text::Codec), rect(65, 369, 652, 24), Font::Bold);
-    for (std::size_t i = 0; i < codecs.size(); ++i) {
-        const int x = 65 + static_cast<int>(i) * 132;
-        choice(canvas, {CodecBase + static_cast<int>(i), rect(x, 394, 124, 38), ControlRole::Radio,
-                       settings.codec == codecs[i], CodecBase}, codecName(codecs[i]));
-    }
-    canvas.label(t(Text::Profiles), rect(65, 437, 652, 24), Font::Bold);
+    canvas.label(t(Text::Codec), rect(65, 276, 234, 24), Font::Bold);
+    hits.push_back({CodecPicker, codecPickerArea});
+    const auto first = firstTrackIndex();
+    canvas.label(t(Text::FirstTrack), rect(323, 276, 235, 24), Font::Bold);
+    button(canvas, ChooseTrack, rect(576, 269, 141, 30), t(Text::ChooseTrack), Style::Quiet, trackCount() > 1, Font::Small);
+    if (first) canvas.label(trackTitle(*first), rect(323, 302, 394, 34), Font::Body);
+    else canvas.label(t(Text::AddTrackToBegin), rect(323, 302, 394, 34), Font::Small, colors.muted);
+    canvas.label(t(Text::Profiles), rect(65, 344, 652, 24), Font::Bold);
     const int profileCount = std::popcount(profileMask(settings.codec));
     const int profileWidth = 660 / profileCount;
     int x = 65;
@@ -1198,24 +1315,24 @@ void App::setup(Canvas& canvas) {
         if (profile.codec != settings.codec) continue;
         const bool enabled = (settings.enabled & (1U << i)) != 0;
         const auto detail = profile.codec == Codec::Mp3 ? locale.sampleRate(profile.sampleRate) : std::wstring(scenarioLabel(profile));
-        choice(canvas, {ProfileBase + static_cast<int>(i), rect(x, 465, profileWidth - 8, 49), ControlRole::Checkbox, enabled},
+        choice(canvas, {ProfileBase + static_cast<int>(i), rect(x, 372, profileWidth - 8, 49), ControlRole::Checkbox, enabled},
                std::to_wstring(profile.bitrate) + L" kbps", detail);
         x += profileWidth;
     }
-    if (settings.codec != Codec::Mp3) canvas.label(t(Text::BluetoothHelp), rect(65, 516, 652, 22), Font::Small, colors.muted);
-    choice(canvas, {TogglePractice, rect(65, 541, 652, 52), ControlRole::Checkbox, settings.practice},
-           t(Text::PracticeMode), t(Text::PracticeHelp));
-    canvas.stroke(65, 600, 717, 600, colors.line);
+    if (settings.codec != Codec::Mp3) canvas.label(t(Text::BluetoothHelp), rect(65, 423, 652, 22), Font::Small, colors.muted);
+    advancedSetup(canvas, false);
+    canvas.stroke(65, 606, 717, 606, colors.line);
     const auto tracks = trackCount();
     if (tracks) {
         canvas.label(locale.format(tracks == 1 ? Text::TrackReady : Text::TracksReady, tracks),
                      rect(65, 614, 250, 47), Font::Body, colors.muted);
     } else {
-        canvas.paragraph(t(Text::AddAudioToBegin), rect(65, 621, 250, 40), Font::Small, colors.muted);
+        canvas.paragraph(t(Text::AddTrackToBegin), rect(65, 621, 250, 40), Font::Small, colors.muted);
     }
-    iconButton(canvas, Import, rect(326, 614, 190, 47), ActionIcon::Import, t(Text::ImportAudio));
+    iconButton(canvas, Import, rect(326, 614, 190, 47), ActionIcon::Import, t(Text::ImportTracks));
+    const bool valid = settings.difficulty != Difficulty::Ladder || validLadderCount;
     iconButton(canvas, Start, rect(526, 614, 191, 47), ActionIcon::Play, t(Text::StartSession), Style::Primary,
-               tracks != 0 && (!ladder || validLadderCount) && !preparation.joinable() && !nextEncoded);
+               tracks != 0 && valid && !preparation.joinable());
 }
 
 void App::results(Canvas& canvas) {
@@ -1300,29 +1417,23 @@ std::wstring App::ageBandLabel(const HearingFrequency& frequency) const {
 
 void App::hearingSetup(Canvas& canvas) {
     canvas.label(t(Text::HearingSetupHelp), rect(65, 246, 650, 22), Font::Small, colors.muted);
-    difficultyChoices(canvas, settings.hearingDifficulty);
-    const bool ladder = settings.hearingDifficulty == Difficulty::Ladder;
-    if (ladder) {
-        drawLadderCount(canvas, HearingLadderTrialCount, Text::HearingTrialsPerFrequency,
-                        Text::HearingLadderDescription, validHearingLadderCount);
-    } else {
-        canvas.label(t(Text::HearingRandomDescription), rect(65, 340, 650, 22), Font::Small, colors.muted);
-    }
-    canvas.label(t(Text::HearingFrequencies), rect(65, 365, 652, 24), Font::Bold);
+    canvas.label(t(Text::HearingFrequencies), rect(65, 276, 652, 24), Font::Bold);
     for (std::size_t i = 0; i < hearingFrequencies.size(); ++i) {
         const auto& frequency = hearingFrequencies[i];
         const int x = 65 + static_cast<int>(i % 4) * 165;
-        const int y = 391 + static_cast<int>(i / 4) * 48;
+        const int y = 301 + static_cast<int>(i / 4) * 48;
         const bool selected = (settings.hearingEnabled & (1U << i)) != 0;
         const auto detail = frequency.ageBandStart ? ageBandLabel(frequency) : std::wstring();
         choice(canvas, {HearingFrequencyBase + static_cast<int>(i), rect(x, y, 157, 46), ControlRole::Checkbox, selected},
                frequencyLabel(frequency.hz), detail);
     }
-    canvas.paragraph(t(Text::HearingAgeHelp), rect(65, 537, 652, 30), Font::Small);
+    canvas.paragraph(t(Text::HearingAgeHelp), rect(65, 447, 652, 30), Font::Small);
     const auto volumeHelp = hearingError == AudioIssue::None ? Text::HearingVolumeHelp : audioMessage(hearingError);
-    canvas.paragraph(t(volumeHelp), rect(65, 568, 652, 30), Font::Small,
+    canvas.paragraph(t(volumeHelp), rect(65, 478, 652, 30), Font::Small,
                      hearingError == AudioIssue::None ? colors.muted : colors.errorColor);
-    canvas.stroke(65, 600, 717, 600, colors.line);
+    advancedSetup(canvas, true);
+    canvas.stroke(65, 609, 717, 609, colors.line);
+    const bool ladder = settings.hearingDifficulty == Difficulty::Ladder;
     const bool valid = !ladder || validHearingLadderCount;
     if (valid) {
         const auto perFrequency = ladder ? settings.hearingTrialsPerFrequency : HearingSession::defaultTrialsPerFrequency;
@@ -1333,7 +1444,7 @@ void App::hearingSetup(Canvas& canvas) {
     button(canvas, HearingReference, rect(301, 614, 215, 47),
            t(playingToneFrames ? Text::HearingPlaying : Text::HearingReference), Style::Quiet, !playingToneFrames, Font::Small);
     iconButton(canvas, Start, rect(526, 614, 191, 47), ActionIcon::Play, t(Text::StartSession), Style::Primary,
-               valid && !playingToneFrames && !preparation.joinable() && !nextEncoded);
+               valid && !playingToneFrames && !preparation.joinable());
 }
 
 void App::hearingListening(Canvas& canvas) {
@@ -1353,8 +1464,7 @@ void App::hearingListening(Canvas& canvas) {
         const bool correct = *trial.response == trial.beeps;
         canvas.label(t(correct ? Text::Correct : Text::Incorrect), rect(66, 298, 650, 39), Font::Title,
                      correct ? colors.accent : colors.errorColor);
-        const auto feedback = trial.beeps == 0 ? Text::HearingToneAbsent :
-            trial.beeps == 1 ? Text::HearingOnePlayed : Text::HearingBeepsPlayed;
+        const auto feedback = trial.beeps == 1 ? Text::HearingOnePlayed : Text::HearingBeepsPlayed;
         canvas.label(locale.format(feedback, trial.beeps), rect(67, 344, 650, 27), Font::Body, colors.muted);
         iconButton(canvas, s.complete() ? BackToSetup : HearingNext, rect(66, 414, 235, 46),
                    s.complete() ? ActionIcon::Back : ActionIcon::Play,
@@ -1374,7 +1484,7 @@ void App::hearingListening(Canvas& canvas) {
     for (int count = 0; count <= maxHearingBeeps; ++count) {
         const int id = HearingZero + count;
         const auto area = rect(66 + 165 * count, 500, 156, 45);
-        const auto label = count == 0 ? Text::HearingNoSound : count == 1 ? Text::HearingOneBeep : Text::HearingBeepCount;
+        const auto label = count == 1 ? Text::HearingOneBeep : Text::HearingBeepCount;
         const auto ink = buttonFace(canvas, id, area, Style::Normal, canAnswer);
         canvas.label(locale.format(label, count), rect(area.left + 18, area.top, 88, 45), Font::Bold, ink);
         const auto border = canAnswer && focused == id ? colors.textColor : colors.line;
@@ -1539,7 +1649,8 @@ void App::transport(Canvas& canvas, Player::State state) {
         canvas.label(loopLabel, rect(151, 452, 482, 20), Font::Small, range || loopStart ? colors.accent : colors.muted, DT_CENTER);
     }
 
-    button(canvas, Toggle, rect(82, 475, 155, 40), t(Text::ToggleAB), Style::Quiet, ready);
+    button(canvas, OpenWaveforms, rect(82, 475, 200, 40), t(Text::ViewWaveforms), Style::Quiet,
+           ready && canCompareWaveforms(), Font::Small);
 
     struct PlaybackButton {
         Control id;
@@ -1569,10 +1680,6 @@ void App::transport(Canvas& canvas, Player::State state) {
     button(canvas, MarkLoop, rect(66, 532, 224, 31), t(loopStart ? Text::SetLoopEnd : Text::SetLoopStart),
            loopStart ? Style::Selected : Style::Quiet, ready);
     button(canvas, ClearLoop, rect(298, 532, 132, 31), t(Text::ClearLoop), Style::Quiet, ready && (state.loop || loopStart));
-    const bool canChangeSong = session->trackCount > 1 && !session->complete();
-    button(canvas, ChooseSong, rect(445, 532, 121, 31), t(Text::ChooseSong), Style::Quiet, canChangeSong, Font::Small);
-    iconButton(canvas, RandomSong, rect(574, 532, 144, 31), ActionIcon::Shuffle, t(Text::RandomSong),
-               Style::Quiet, canChangeSong, Font::Small);
 }
 
 void App::openWaveformWindow() {
@@ -1699,8 +1806,8 @@ void App::paintWaveformWindow() {
     };
     magnifier(layout.zoomIn, WaveformControl::ZoomIn, true, ready && span > 1);
     magnifier(layout.zoomOut, WaveformControl::ZoomOut, false, zoomed);
-    const auto reset = buttonFace(layout.wholeSong, WaveformControl::WholeSong, zoomed);
-    canvas.label(t(Text::WholeSong), layout.wholeSong, Font::Small, reset.second, DT_CENTER);
+    const auto reset = buttonFace(layout.wholeTrack, WaveformControl::WholeTrack, zoomed);
+    canvas.label(t(Text::WholeTrack), layout.wholeTrack, Font::Small, reset.second, DT_CENTER);
     if (ready) {
         const auto rate = player.sampleRate();
         const auto timeLabel = clockText(waveformViewStart, rate, true) + L"  –  " + clockText(waveformViewEnd, rate, true);
@@ -1888,7 +1995,7 @@ LRESULT App::waveformMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         if (layout.controlAt(point) == pressed) {
             if (pressed == WaveformControl::ZoomIn) zoomWaveform(true);
             if (pressed == WaveformControl::ZoomOut) zoomWaveform(false);
-            if (pressed == WaveformControl::WholeSong) setWaveformView(0, frames);
+            if (pressed == WaveformControl::WholeTrack) setWaveformView(0, frames);
         }
         InvalidateRect(current, nullptr, FALSE);
         return 0;
@@ -1915,11 +2022,14 @@ void App::listening(Canvas& canvas) {
     auto meta = locale.format(Text::Trial, s.answered + s.skipped + s.replaced + (trial.response < 0 ? 1 : 0));
     meta.append(L"  /  ").append(t(modeNames[static_cast<std::size_t>(s.mode)]));
     if (s.practice) meta.append(L"  /  ").append(t(Text::PracticeMode));
-    canvas.label(meta, rect(66, 131, 650, 24), Font::Mono, colors.accent);
-    const auto bundledCount = bundledTrackCount();
-    const auto title = trial.track < bundledCount ? std::wstring(bundledTracks[trial.track].title)
-        : settings.tracks[trial.track - bundledCount].stem().wstring();
-    canvas.label(title, rect(64, 156, 654, 52), Font::Hero);
+    constexpr int metaWidth = 389;
+    const auto metaFont = canvas.textWidth(meta, Font::Mono) <= metaWidth ? Font::Mono : Font::Small;
+    canvas.label(meta, rect(66, 131, metaWidth, 24), metaFont, colors.accent);
+    const bool canChangeTrack = s.trackCount > 1 && !s.complete();
+    button(canvas, ChooseTrack, rect(465, 127, 105, 31), t(Text::ChooseTrack), Style::Quiet, canChangeTrack, Font::Small);
+    iconButton(canvas, RandomTrack, rect(578, 127, 140, 31), ActionIcon::Shuffle, t(Text::RandomTrack),
+               Style::Quiet, canChangeTrack, Font::Small);
+    canvas.label(trackTitle(trial.track), rect(64, 156, 654, 52), Font::Hero);
 
     if (audio) {
         const auto label = locale.format(Text::PlaybackFormat, locale.sampleRate(player.sampleRate()));
@@ -1931,8 +2041,6 @@ void App::listening(Canvas& canvas) {
     } else {
         canvas.label(t(Text::Preparing), rect(66, 212, 650, 27), Font::Body, colors.muted);
     }
-    button(canvas, OpenWaveforms, rect(500, 207, 218, 35), t(Text::ViewWaveforms), Style::Quiet,
-           audio != nullptr && canCompareWaveforms(), Font::Small);
 
     const int sides = s.mode == Mode::Abx ? 3 : 2;
     const int sampleWidth = sides == 3 ? 210 : 320;
@@ -1975,8 +2083,11 @@ void App::listening(Canvas& canvas) {
 }
 
 void App::library(Canvas& canvas) {
-    const bool canChooseTrack = active && !session->complete();
-    canvas.label(t(Text::Repertoire), rect(65, 128, 640, 47), Font::Hero);
+    const bool canChooseTrack = !hearingActive && (!active || !session->complete());
+    const auto currentTrack = active ? std::optional(session->trial.track) : firstTrackIndex();
+    const int chooseX = active ? 603 : 483;
+    const int titleWidth = chooseX - 76;
+    canvas.label(t(Text::Library), rect(65, 128, 640, 47), Font::Hero);
     canvas.label(t(canChooseTrack ? Text::ChooseTrackHelp : Text::SourceFormats), rect(66, 182, 648, 24), Font::Body, colors.muted);
     canvas.stroke(66, 224, 718, 224, colors.line);
     const auto count = trackCount();
@@ -1990,22 +2101,21 @@ void App::library(Canvas& canvas) {
         const int y = 230 + static_cast<int>(i - first) * 42;
         if (i < bundledCount) {
             const auto& track = bundledTracks[i];
-            canvas.label(track.title, rect(66, y + 2, 489, 22), Font::Bold);
-            canvas.label(track.performer, rect(66, y + 22, 489, 17), Font::Small, colors.muted);
-            if (!active) canvas.label(t(Text::BundledTrack), rect(570, y + 4, 148, 31), Font::Small, colors.muted, DT_RIGHT);
+            canvas.label(track.title, rect(66, y + 2, titleWidth, 22), Font::Bold);
+            canvas.label(track.performer, rect(66, y + 22, titleWidth, 17), Font::Small, colors.muted);
+            if (!active) canvas.label(t(Text::BundledTrack), rect(603, y + 4, 115, 31), Font::Small, colors.muted, DT_RIGHT);
         } else {
             const auto& path = settings.tracks[i - bundledCount];
-            canvas.label(path.filename().wstring(), rect(66, y + 2, 489, 22), Font::Bold);
-            canvas.label(path.parent_path().wstring(), rect(66, y + 22, 489, 17), Font::Small, colors.muted);
+            canvas.label(path.filename().wstring(), rect(66, y + 2, titleWidth, 22), Font::Bold);
+            canvas.label(path.parent_path().wstring(), rect(66, y + 22, titleWidth, 17), Font::Small, colors.muted);
             if (!active) button(canvas, RemoveBase + static_cast<int>(i - first), rect(603, y + 4, 115, 31), t(Text::Remove), Style::Quiet);
         }
-        if (active) {
-            if (session->trial.track == i) {
-                canvas.label(t(Text::CurrentTrack), rect(570, y + 4, 148, 31), Font::Small, colors.accent, DT_RIGHT);
-            } else if (canChooseTrack) {
-                button(canvas, PickTrackBase + static_cast<int>(i - first), rect(603, y + 4, 115, 31),
-                       t(Text::ChooseTrack), Style::Quiet);
-            }
+        if ((active || canChooseTrack) && currentTrack == i) {
+            canvas.label(t(active ? Text::CurrentTrack : Text::FirstTrack), rect(chooseX, y + 4, 115, 31),
+                         Font::Small, colors.accent, DT_RIGHT);
+        } else if (canChooseTrack) {
+            button(canvas, PickTrackBase + static_cast<int>(i - first), rect(chooseX, y + 4, 115, 31),
+                   t(Text::Choose), Style::Quiet);
         }
         canvas.stroke(66, y + 41, 718, y + 41, colors.line);
     }
@@ -2018,7 +2128,7 @@ void App::library(Canvas& canvas) {
         choice(canvas, {ToggleBundled, rect(66, 611, 310, 42), ControlRole::Checkbox, settings.includeBundled},
                t(Text::ShowBundledTracks));
     }
-    if (!active) iconButton(canvas, Import, rect(528, 611, 190, 42), ActionIcon::Import, t(Text::ImportAudio), Style::Primary);
+    if (!active) iconButton(canvas, Import, rect(528, 611, 190, 42), ActionIcon::Import, t(Text::ImportTracks), Style::Primary);
 }
 
 void App::preferences(Canvas& canvas) {
@@ -2043,8 +2153,21 @@ void App::preferences(Canvas& canvas) {
     case PreferencePage::Language: languages(canvas); break;
     case PreferencePage::Shortcuts: shortcuts(canvas); break;
     case PreferencePage::Session: sessionOptions(canvas); break;
+    case PreferencePage::Audio: audioSettings(canvas); break;
     case PreferencePage::About: about(canvas); break;
     }
+}
+
+void App::audioSettings(Canvas& canvas) {
+    const bool automatic = settings.ffmpeg.empty();
+    const bool ready = !preparation.joinable();
+    canvas.label(t(Text::FfmpegExecutable), rect(66, 254, 652, 28), Font::Bold);
+    canvas.box(rect(66, 295, 652, 39), colors.surface, colors.line, 8);
+    const std::wstring_view path = automatic ? t(Text::FfmpegAutomatic) : std::wstring_view(settings.ffmpeg.native());
+    canvas.label(path, rect(79, 295, 626, 39), Font::Body, automatic ? colors.muted : colors.textColor);
+    button(canvas, ChooseFfmpeg, rect(66, 347, 208, 42), t(Text::BrowseFfmpeg), Style::Normal, ready);
+    button(canvas, ResetFfmpeg, rect(284, 347, 213, 42), t(Text::UseAutomaticFfmpeg), Style::Quiet, ready && !automatic);
+    canvas.paragraph(t(Text::FfmpegAutomaticHelp), rect(66, 408, 652, 48), Font::Small);
 }
 
 void App::about(Canvas& canvas) {
@@ -2057,7 +2180,7 @@ void App::about(Canvas& canvas) {
     canvas.paragraph(t(Text::AboutAudio), rect(66, 444, 652, 48), Font::Body);
     iconButton(canvas, OpenProject, rect(66, 507, 212, 42), ActionIcon::OpenLink, t(Text::GitHubProject), Style::Quiet);
     iconButton(canvas, OpenReleases, rect(286, 507, 212, 42), ActionIcon::OpenLink, t(Text::GitHubReleases), Style::Quiet);
-    iconButton(canvas, OpenRecordingCredits, rect(506, 507, 212, 42), ActionIcon::OpenLink, t(Text::RecordingCredits), Style::Quiet);
+    iconButton(canvas, OpenTrackCredits, rect(506, 507, 212, 42), ActionIcon::OpenLink, t(Text::TrackCredits), Style::Quiet);
 }
 
 void App::openLink(const wchar_t* url) {
@@ -2138,6 +2261,42 @@ void App::save() {
     if (!settings.save()) status = t(Text::SettingsSaveError);
 }
 
+void App::chooseFfmpeg() {
+    if (preparation.joinable()) return;
+    std::vector<wchar_t> filename(32768);
+    auto filter = std::wstring(t(Text::FfmpegFileFilter));
+    filter += std::wstring_view(L"\0*.exe\0", 7);
+    OPENFILENAMEW dialog {};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.hwndOwner = window;
+    dialog.lpstrFilter = filter.c_str();
+    dialog.lpstrFile = filename.data();
+    dialog.nMaxFile = static_cast<DWORD>(filename.size());
+    dialog.lpstrTitle = t(Text::BrowseFfmpeg).data();
+    dialog.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (GetOpenFileNameW(&dialog)) {
+        fs::path executable(filename.data());
+        if (CompareStringOrdinal(executable.extension().c_str(), -1, L".exe", -1, TRUE) == CSTR_EQUAL) {
+            setFfmpeg(std::move(executable));
+        } else {
+            status = t(Text::FfmpegFilePickerError);
+        }
+    } else if (CommDlgExtendedError()) {
+        status = t(Text::FfmpegFilePickerError);
+    }
+}
+
+void App::setFfmpeg(fs::path executable) {
+    if (preparation.joinable() || settings.ffmpeg == executable) return;
+    nextEncoded.reset();
+    encodedAudioCache.clear();
+    settings.ffmpeg = std::move(executable);
+    save();
+    if (active) prepare();
+    else prefetchFirstAudio();
+    focused = ChooseFfmpeg;
+}
+
 void App::importTracks() {
     if (active) return;
     std::vector<wchar_t> filenames(65536);
@@ -2176,8 +2335,10 @@ void App::importTracks() {
     for (; *part; part += wcslen(part) + 1) add(first / part);
     const auto imported = settings.tracks.size() - oldCount;
     if (imported) {
+        firstTrack = settings.tracks[oldCount];
         status = locale.format(imported == 1 ? Text::ImportedOne : Text::ImportedMany, imported);
         save();
+        prefetchFirstAudio();
     } else {
         status = t(Text::NoTracksAdded);
     }
@@ -2188,42 +2349,60 @@ const fs::path& App::trackPath(std::size_t index) const {
     return index < bundledCount ? bundledTracks[index].path : settings.tracks[index - bundledCount];
 }
 
+std::wstring App::trackTitle(std::size_t index) const {
+    return index < bundledTrackCount() ? std::wstring(bundledTracks[index].title) : trackPath(index).stem().wstring();
+}
+
+std::optional<std::size_t> App::firstTrackIndex() const {
+    const auto count = trackCount();
+    if (!count) return {};
+    if (!firstTrack.empty()) {
+        for (std::size_t i = 0; i < count; ++i) {
+            if (trackPath(i) == firstTrack) return i;
+        }
+    }
+    return 0;
+}
+
+std::optional<Session> App::makeCodecSession(std::mt19937_64& generator) const {
+    const auto first = firstTrackIndex();
+    if (!first) return {};
+    std::vector<std::size_t> enabled;
+    for (std::size_t i = 0; i < profiles.size(); ++i) {
+        if (profiles[i].codec == settings.codec && (settings.enabled & (1U << i))) enabled.push_back(i);
+    }
+    if (enabled.empty()) return {};
+    return std::optional<Session>(std::in_place, settings.mode, settings.difficulty, std::move(enabled), trackCount(),
+                                  generator, settings.practice, settings.shuffleTracks, std::nullopt,
+                                  settings.trialsPerLevel, first);
+}
+
 void App::start() {
-    if (active || hearingActive || playingToneFrames || preparation.joinable() || nextEncoded) return;
+    if (active || hearingActive || playingToneFrames || preparation.joinable()) return;
     restartPending = false;
     if (settings.mode == Mode::HearingRange) {
         if (settings.hearingDifficulty == Difficulty::Ladder && !validHearingLadderCount) return;
         hearing.emplace(settings.hearingDifficulty, settings.hearingEnabled, random, settings.hearingTrialsPerFrequency);
         session.reset();
         hearingError = AudioIssue::None;
+        collapseAdvancedSetup();
         hearingActive = true;
+        scheduleEncode({});
+        layoutNativeControls();
         trialPlayed = false;
         focused = HearingPlay;
         status.clear();
         return;
     }
     if (settings.difficulty == Difficulty::Ladder && !validLadderCount) return;
-    const auto count = trackCount();
-    if (!count) return;
-    std::vector<std::size_t> enabled;
-    for (std::size_t i = 0; i < profiles.size(); ++i) {
-        if (profiles[i].codec == settings.codec && (settings.enabled & (1U << i))) enabled.push_back(i);
-    }
-    if (enabled.empty()) return;
-    std::optional<std::size_t> previousTrack;
-    if (!lastTrack.empty()) {
-        for (std::size_t i = 0; i < count; ++i) {
-            if (trackPath(i) == lastTrack) {
-                previousTrack = i;
-                break;
-            }
-        }
-    }
-    session.emplace(settings.mode, settings.difficulty, std::move(enabled), count, random, settings.practice,
-                    settings.shuffleTracks, previousTrack, settings.trialsPerLevel);
+    auto next = makeCodecSession(random);
+    if (!next) return;
+    session.emplace(std::move(*next));
     hearing.reset();
     clip.reset();
+    collapseAdvancedSetup();
     active = true;
+    layoutNativeControls();
     status.clear();
     prepare();
 }
@@ -2275,9 +2454,9 @@ void App::prepare(bool autoplay, bool reuseAudio) {
     const auto track = trackPath(trial.track);
     const auto profile = profiles[trial.profile];
     playWhenPrepared = autoplay;
-    if (nextEncoded && (nextEncoded->track != trial.track || nextEncoded->profile != trial.profile)) nextEncoded->worker.request_stop();
-    preparation = std::jthread([this, track, profile, rate](std::stop_token stop) {
-        auto result = prepareAudio(encodedAudioCache, track, profile, rate, stop);
+    if (nextEncoded && (nextEncoded->track != track || nextEncoded->profile != trial.profile)) nextEncoded->worker.request_stop();
+    preparation = std::jthread([this, track, profile, rate, ffmpeg = settings.ffmpeg](std::stop_token stop) {
+        auto result = prepareAudio(encodedAudioCache, track, profile, rate, stop, ffmpeg);
         std::scoped_lock lock(resultMutex);
         prepared = std::move(result);
     });
@@ -2290,14 +2469,30 @@ void App::loadTrialAudio(bool autoplay) {
     prefetchNextAudio();
 }
 
+void App::prefetchFirstAudio() {
+    if (active || hearingActive || preparation.joinable()) return;
+    if (settings.mode == Mode::HearingRange || settings.cacheLimitMiB == 0) {
+        scheduleEncode({});
+        return;
+    }
+    // Preview the same draw that Start will make, without advancing the session's generator.
+    auto previewRandom = random;
+    const auto preview = makeCodecSession(previewRandom);
+    scheduleEncode(preview ? std::optional(preview->trial) : std::nullopt);
+}
+
 void App::prefetchNextAudio() {
+    auto next = session->previewNext();
+    if (next && next->track == session->trial.track && next->profile == session->trial.profile) next.reset();
+    scheduleEncode(next);
+}
+
+void App::scheduleEncode(const std::optional<Trial>& next) {
     try {
-        const auto next = session->previewNext();
-        const auto& current = session->trial;
-        const bool needsEncode = settings.cacheLimitMiB != 0 && next &&
-                                 (next->track != current.track || next->profile != current.profile);
+        const bool needsEncode = settings.cacheLimitMiB != 0 && next.has_value();
+        auto track = needsEncode ? trackPath(next->track) : fs::path {};
         if (nextEncoded) {
-            if (needsEncode && nextEncoded->track == next->track && nextEncoded->profile == next->profile &&
+            if (needsEncode && nextEncoded->track == track && nextEncoded->profile == next->profile &&
                 !nextEncoded->worker.get_stop_token().stop_requested()) return;
             nextEncoded->replaceWhenStopped = needsEncode;
             nextEncoded->worker.request_stop();
@@ -2305,15 +2500,14 @@ void App::prefetchNextAudio() {
             nextEncoded.reset();
         }
         if (!needsEncode) return;
-        auto track = trackPath(next->track);
         std::promise<void> done;
         auto finished = done.get_future();
-        std::jthread worker([this, track = std::move(track), profile = profiles[next->profile],
-                             done = std::move(done)](std::stop_token stop) mutable {
-            prefetchAudio(encodedAudioCache, track, profile, stop);
+        std::jthread worker([this, track, profile = profiles[next->profile],
+                             ffmpeg = settings.ffmpeg, done = std::move(done)](std::stop_token stop) mutable {
+            prefetchAudio(encodedAudioCache, track, profile, stop, ffmpeg);
             done.set_value();
         });
-        nextEncoded.emplace(EncodedPreparation {next->track, next->profile, std::move(finished), std::move(worker)});
+        nextEncoded.emplace(EncodedPreparation {std::move(track), next->profile, std::move(finished), std::move(worker)});
     } catch (const std::exception&) {
         // The next trial can encode on demand.
     }
@@ -2335,6 +2529,8 @@ void App::poll() {
             audio = std::move(result->audio);
             error = std::move(result->error);
             loadTrialAudio(autoplay);
+        } else if (!restartPending) {
+            prefetchFirstAudio();
         }
         dirty = true;
     }
@@ -2342,9 +2538,10 @@ void App::poll() {
         const bool replace = nextEncoded->replaceWhenStopped;
         nextEncoded.reset();
         if (replace && active && audio) prefetchNextAudio();
+        else if (replace && !restartPending) prefetchFirstAudio();
         dirty = true;
     }
-    if (restartPending && !preparation.joinable() && !nextEncoded) {
+    if (restartPending && !preparation.joinable()) {
         start();
         dirty = true;
     }
@@ -2377,7 +2574,7 @@ void App::finish(bool restart) {
     }
     if (!active) return;
     closeWaveformWindow();
-    lastTrack = trackPath(session->trial.track);
+    firstTrack = trackPath(session->trial.track);
     restartPending = restart;
     requestedTrack.reset();
     if (preparation.joinable()) preparation.request_stop();
@@ -2392,6 +2589,7 @@ void App::finish(bool restart) {
     capturing = -1;
     panel = Panel::Main;
     focused = 0;
+    if (!restart) prefetchFirstAudio();
 }
 
 void App::playHearing(bool reference) {
@@ -2441,6 +2639,14 @@ void App::pollHearingPlayback() {
 }
 
 void App::selectTrack(std::size_t index) {
+    if (!active) {
+        if (index >= trackCount() || hearingActive) return;
+        firstTrack = trackPath(index);
+        panel = Panel::Main;
+        focused = ChooseTrack;
+        prefetchFirstAudio();
+        return;
+    }
     if (session->complete() || index >= session->trackCount || index == session->trial.track) return;
     panel = Panel::Main;
     if (preparation.joinable()) {
@@ -2488,13 +2694,15 @@ void App::click(int id) {
     status.clear();
     switch (id) {
     case Home: panel = Panel::Main; capturing = -1; break;
-    case ChooseSong: case Library:
+    case ChooseTrack: case Library:
         stopHearingPlayback();
-        if (panel != Panel::Library || id == ChooseSong) page = active ? session->trial.track / pageSize : 0;
+        if (panel != Panel::Library || id == ChooseTrack) {
+            page = (active ? session->trial.track : firstTrackIndex().value_or(0)) / pageSize;
+        }
         panel = Panel::Library;
         capturing = -1;
         break;
-    case RandomSong:
+    case RandomTrack:
         if (active && session->trackCount > 1) selectTrack(session->randomOtherTrack());
         break;
     case Preferences:
@@ -2504,10 +2712,16 @@ void App::click(int id) {
         break;
     case OpenProject: openLink(L"https://github.com/xudon9/GoldenEar"); break;
     case OpenReleases: openLink(L"https://github.com/xudon9/GoldenEar/releases"); break;
-    case OpenRecordingCredits: openLink(L"https://github.com/xudon9/GoldenEar/blob/main/assets/tracks/LICENSE.md"); break;
+    case OpenTrackCredits: openLink(L"https://github.com/xudon9/GoldenEar/blob/main/assets/tracks/LICENSE.md"); break;
+    case ChooseFfmpeg: chooseFfmpeg(); break;
+    case ResetFfmpeg: setFfmpeg({}); break;
     case Import: importTracks(); break;
     case LadderTrialCount: case HearingLadderTrialCount: case CacheLimitEdit:
         SetFocus(numberEditFor(id));
+        break;
+    case ToggleAdvancedSetup:
+        if (advancedSetupOpen) collapseAdvancedSetup();
+        else advancedSetupOpen = true;
         break;
     case TogglePractice: if (!active) { settings.practice = !settings.practice; save(); } break;
     case RestartOnFinishOption:
@@ -2528,6 +2742,7 @@ void App::click(int id) {
             settings.cacheLimitMiB = *draftCacheLimitMiB;
             encodedAudioCache.setByteLimit(settings.cacheLimitMiB * bytesPerMiB);
             if (active && (audio || settings.cacheLimitMiB == 0)) prefetchNextAudio();
+            else prefetchFirstAudio();
             save();
         }
         break;
@@ -2600,8 +2815,11 @@ void App::click(int id) {
     case ToggleBundled:
         if (!active && !bundledTracks.empty()) {
             settings.includeBundled = !settings.includeBundled;
+            if (!settings.includeBundled && std::any_of(bundledTracks.begin(), bundledTracks.end(),
+                    [&](const auto& track) { return track.path == firstTrack; })) firstTrack.clear();
             page = 0;
             save();
+            prefetchFirstAudio();
         }
         break;
     case ResetKeys: settings.keys = defaultKeys; capturing = -1; save(); break;
@@ -2614,6 +2832,7 @@ void App::click(int id) {
             hearingError = AudioIssue::None;
             settings.mode = static_cast<Mode>(id - ModeBase);
             save();
+            prefetchFirstAudio();
         } else if (id >= HearingFrequencyBase && id < HearingFrequencyBase + static_cast<int>(hearingFrequencies.size()) && !hearingActive) {
             const auto enabled = settings.hearingEnabled ^ (1U << (id - HearingFrequencyBase));
             if (enabled) { settings.hearingEnabled = enabled; save(); }
@@ -2622,15 +2841,15 @@ void App::click(int id) {
             auto& difficulty = settings.mode == Mode::HearingRange ? settings.hearingDifficulty : settings.difficulty;
             difficulty = static_cast<Difficulty>(id - DifficultyBase);
             save();
-        } else if (id >= CodecBase && id < CodecBase + static_cast<int>(codecs.size()) && !active) {
-            settings.codec = codecs[id - CodecBase];
-            status.clear();
-            save();
+            prefetchFirstAudio();
         } else if (id >= ProfileBase && id < ProfileBase + static_cast<int>(profiles.size()) && !active &&
                    profiles[id - ProfileBase].codec == settings.codec) {
             const auto enabled = settings.enabled ^ (1U << (id - ProfileBase));
-            if (enabled & profileMask(settings.codec)) { settings.enabled = enabled; status.clear(); save(); }
-            else status = t(Text::NoProfile);
+            if (enabled & profileMask(settings.codec)) {
+                settings.enabled = enabled;
+                save();
+                prefetchFirstAudio();
+            } else status = t(Text::NoProfile);
         } else if (id >= KeyBase && id < KeyBase + static_cast<int>(KeyCount)) {
             capturing = id - KeyBase;
         } else if (id >= ThemeBase && id <= ThemeBase + static_cast<int>(ThemeSetting::Dark)) {
@@ -2642,16 +2861,18 @@ void App::click(int id) {
             updateLanguage();
             save();
         } else if (id >= PickTrackBase && id < PickTrackBase + static_cast<int>(pageSize) &&
-                   active && panel == Panel::Library) {
+                   panel == Panel::Library) {
             selectTrack(page * pageSize + (id - PickTrackBase));
         } else if (id >= RemoveBase && id < RemoveBase + static_cast<int>(pageSize) && !active) {
             const auto index = page * pageSize + (id - RemoveBase);
             const auto bundledCount = bundledTrackCount();
             if (index >= bundledCount && index < trackCount()) {
+                if (trackPath(index) == firstTrack) firstTrack.clear();
                 settings.tracks.erase(settings.tracks.begin() + static_cast<std::ptrdiff_t>(index - bundledCount));
                 if (page > 0 && page * pageSize >= trackCount()) --page;
                 status = t(Text::TrackRemoved);
                 save();
+                prefetchFirstAudio();
             }
         }
         break;
@@ -2671,10 +2892,12 @@ void App::navigate(bool backwards) {
         if (next.role == ControlRole::Radio && !next.checked) continue;
         focused = next.id;
         const auto edit = numberEditFor(focused);
-        if (edit) {
+        if (focused == CodecPicker) {
+            SetFocus(codecPicker);
+        } else if (edit) {
             SetFocus(edit);
             SendMessageW(edit, EM_SETSEL, 0, -1);
-        } else if (isNumberEdit(GetFocus())) {
+        } else if (const auto child = GetFocus(); child == codecPicker || isNumberEdit(child)) {
             SetFocus(window);
         }
         dirty = true;
@@ -2722,7 +2945,7 @@ void App::key(int code, bool repeat) {
         if (!repeat && focused != Seek && current != hits.end()) click(focused);
         return;
     }
-    if (current != hits.end() && current->role != ControlRole::Action && code == VK_SPACE) {
+    if (code == VK_SPACE && current != hits.end() && (current->role != ControlRole::Action || focused == ToggleAdvancedSetup)) {
         if (!repeat) click(focused);
         return;
     }
@@ -2755,17 +2978,21 @@ void App::key(int code, bool repeat) {
 }
 
 void App::paint() {
+    const auto setVisible = [&](HWND child, bool show) {
+        if (!child || show == ((GetWindowLongPtrW(child, GWL_STYLE) & WS_VISIBLE) != 0)) return;
+        if (!show && GetFocus() == child) SetFocus(window);
+        ShowWindow(child, show ? SW_SHOWNA : SW_HIDE);
+    };
     const auto setInputVisible = [&](const NumberInput& input, bool show) {
-        for (const auto child : {input.edit, input.spinner}) {
-            if (!child || show == ((GetWindowLongPtrW(child, GWL_STYLE) & WS_VISIBLE) != 0)) continue;
-            if (!show && GetFocus() == child) SetFocus(window);
-            ShowWindow(child, show ? SW_SHOWNA : SW_HIDE);
-        }
+        setVisible(input.edit, show);
+        setVisible(input.spinner, show);
     };
     const bool setupVisible = panel == Panel::Main && !active && !hearingActive;
+    const bool advancedVisible = setupVisible && advancedSetupOpen;
     const bool hearingMode = settings.mode == Mode::HearingRange;
-    setInputVisible(ladderCount, setupVisible && !hearingMode && settings.difficulty == Difficulty::Ladder);
-    setInputVisible(hearingLadderCount, setupVisible && hearingMode && settings.hearingDifficulty == Difficulty::Ladder);
+    setVisible(codecPicker, setupVisible && !hearingMode);
+    setInputVisible(ladderCount, advancedVisible && !hearingMode && settings.difficulty == Difficulty::Ladder);
+    setInputVisible(hearingLadderCount, advancedVisible && hearingMode && settings.hearingDifficulty == Difficulty::Ladder);
     setInputVisible(cacheLimit, panel == Panel::Preferences && preferencePage == PreferencePage::Session);
     PAINTSTRUCT paintInfo {};
     HDC target = BeginPaint(window, &paintInfo);
@@ -2789,8 +3016,17 @@ void App::paint() {
         SelectObject(memory, bitmap);
         SelectObject(memory, GetStockObject(DC_BRUSH));
         SelectObject(memory, GetStockObject(DC_PEN));
-        SetDCBrushColor(memory, colors.background);
-        FillRect(memory, &client, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+        const auto background = colors.background;
+        // Mark the background in the alpha byte so an opaque GDI fill can use the same RGB color.
+        const auto backdropBase = 0x01000000U | dibRgb(GetRValue(background), GetGValue(background), GetBValue(background));
+        std::span<std::uint32_t> backdropPixels;
+        if (pixels) {
+            backdropPixels = {static_cast<std::uint32_t*>(pixels), static_cast<std::size_t>(client.right) * client.bottom};
+            std::fill(backdropPixels.begin(), backdropPixels.end(), backdropBase);
+        } else {
+            SetDCBrushColor(memory, background);
+            FillRect(memory, &client, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+        }
         const auto layout = Layout::forWindow(window);
         SaveDC(memory);
         SetMapMode(memory, MM_ANISOTROPIC);
@@ -2802,8 +3038,7 @@ void App::paint() {
         RestoreDC(memory, -1);
         if (pixels) {
             GdiFlush();
-            tintBackdropPixels(static_cast<std::uint32_t*>(pixels), client.right, client.bottom, acrylicMargins(window),
-                               colors.background, backdropOpacity);
+            tintBackdropPixels(backdropPixels, backdropBase, background, backdropOpacity);
         }
         BitBlt(target, 0, 0, client.right, client.bottom, memory, 0, 0, SRCCOPY);
     }
@@ -2826,11 +3061,7 @@ LRESULT CALLBACK App::procedure(HWND window, UINT message, WPARAM wParam, LPARAM
 LRESULT App::message(UINT message, WPARAM wParam, LPARAM lParam) {
     switch (message) {
     case WM_SIZE:
-        layoutNumberEdits();
-        if (acrylicBackdrop) {
-            const auto margins = acrylicMargins(window);
-            if (FAILED(DwmExtendFrameIntoClientArea(window, &margins))) acrylicBackdrop = setAcrylicBackdrop(window, false);
-        }
+        layoutNativeControls();
         dirty = true;
         InvalidateRect(window, nullptr, FALSE);
         return 0;
@@ -2841,17 +3072,51 @@ LRESULT App::message(UINT message, WPARAM wParam, LPARAM lParam) {
     case WM_TIMER: poll(); return 0;
     case WM_KEYDOWN: key(static_cast<int>(wParam), (lParam & (1LL << 30)) != 0); return 0;
     case WM_COMMAND: {
-        const auto edit = reinterpret_cast<HWND>(lParam);
+        const auto child = reinterpret_cast<HWND>(lParam);
         const int id = LOWORD(wParam);
-        if (!edit || edit != numberEditFor(id)) break;
+        if (child && child == codecPicker) {
+            const auto event = HIWORD(wParam);
+            if (event == CBN_SETFOCUS) focused = CodecPicker;
+            if (event == CBN_SELENDCANCEL) restoreCodecSelection();
+            if (event == CBN_SELENDOK || (event == CBN_SELCHANGE && !ComboBox_GetDroppedState(codecPicker))) {
+                commitCodecSelection();
+            }
+            dirty = true;
+            return 0;
+        }
+        if (!child || child != numberEditFor(id)) break;
         if (HIWORD(wParam) == EN_CHANGE) {
-            if (id == LadderTrialCount) readLadderCount(edit, settings.trialsPerLevel, validLadderCount);
-            else if (id == HearingLadderTrialCount) readLadderCount(edit, settings.hearingTrialsPerFrequency, validHearingLadderCount);
+            if (id == LadderTrialCount) readLadderCount(child, settings.trialsPerLevel, validLadderCount);
+            else if (id == HearingLadderTrialCount) readLadderCount(child, settings.hearingTrialsPerFrequency, validHearingLadderCount);
             else readCacheLimit();
         }
         if (HIWORD(wParam) == EN_SETFOCUS) focused = id;
         dirty = true;
         return 0;
+    }
+    case WM_MEASUREITEM: {
+        const auto item = reinterpret_cast<MEASUREITEMSTRUCT*>(lParam);
+        if (!item || item->CtlID != CodecPicker) break;
+        item->itemHeight = 24;
+        return TRUE;
+    }
+    case WM_DRAWITEM: {
+        const auto item = reinterpret_cast<const DRAWITEMSTRUCT*>(lParam);
+        if (!item || item->hwndItem != codecPicker) break;
+        const auto dc = item->hDC;
+        const bool selected = (item->itemState & ODS_SELECTED) != 0;
+        SetDCBrushColor(dc, selected ? colors.selected : colors.raised);
+        FillRect(dc, &item->rcItem, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+        if (item->itemID < codecs.size()) {
+            auto area = item->rcItem;
+            InflateRect(&area, -6, 0);
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, selected ? colors.selectedText : colors.textColor);
+            const auto name = codecName(codecs[item->itemID]);
+            DrawTextW(dc, name.data(), static_cast<int>(name.size()), &area, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+        }
+        if ((item->itemState & (ODS_FOCUS | ODS_NOFOCUSRECT)) == ODS_FOCUS) DrawFocusRect(dc, &item->rcItem);
+        return TRUE;
     }
     case WM_NOTIFY: {
         const auto header = reinterpret_cast<const NMHDR*>(lParam);
@@ -2877,6 +3142,11 @@ LRESULT App::message(UINT message, WPARAM wParam, LPARAM lParam) {
             return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
         }
         break;
+    case WM_CTLCOLORLISTBOX: {
+        const auto dc = reinterpret_cast<HDC>(wParam);
+        SetDCBrushColor(dc, colors.raised);
+        return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
+    }
     case WM_GETMINMAXINFO: {
         auto& info = *reinterpret_cast<MINMAXINFO*>(lParam);
         info.ptMinTrackSize = {820, 530};
@@ -2942,20 +3212,26 @@ int App::run(HINSTANCE instance, int show) {
     headerIcon = static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(IDI_GOLDEN_EAR), IMAGE_ICON, 64, 64, 0));
     windowClass.lpszClassName = L"GoldenEarWindow";
     if (!RegisterClassExW(&windowClass)) return 1;
-    RECT desktop {};
-    SystemParametersInfoW(SPI_GETWORKAREA, 0, &desktop, 0);
-    const int workW = desktop.right - desktop.left;
-    const int workH = desktop.bottom - desktop.top;
-    const double scale = std::min({1.0, (workW - 30) / static_cast<double>(width), (workH - 70) / static_cast<double>(height)});
-    RECT outer = rect(0, 0, static_cast<int>(width * scale), static_cast<int>(height * scale));
     constexpr DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
-    AdjustWindowRectEx(&outer, style, FALSE, 0);
-    const int outerW = outer.right - outer.left;
-    const int outerH = outer.bottom - outer.top;
+    const auto outer = startupWindowBounds(style);
     HWND created = CreateWindowExW(0, windowClass.lpszClassName, L"Golden Ear", style,
-        desktop.left + (workW - outerW) / 2, desktop.top + (workH - outerH) / 2,
-        outerW, outerH, nullptr, nullptr, instance, this);
+        outer.left, outer.top, outer.right - outer.left, outer.bottom - outer.top, nullptr, nullptr, instance, this);
     if (!created) return 1;
+    codecPicker = CreateWindowExW(0, L"COMBOBOX", nullptr,
+        WS_CHILD | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | CBS_NOINTEGRALHEIGHT,
+        0, 0, 0, 0, created, reinterpret_cast<HMENU>(static_cast<INT_PTR>(CodecPicker)), instance, nullptr);
+    if (!codecPicker) {
+        DestroyWindow(created);
+        return 1;
+    }
+    for (const auto codec : codecs) {
+        const int index = ComboBox_AddString(codecPicker, codecName(codec).data());
+        if (index < 0) {
+            DestroyWindow(created);
+            return 1;
+        }
+        if (codec == settings.codec) ComboBox_SetCurSel(codecPicker, index);
+    }
     const INITCOMMONCONTROLSEX commonControls {sizeof(INITCOMMONCONTROLSEX), ICC_UPDOWN_CLASS};
     const bool spinnersAvailable = InitCommonControlsEx(&commonControls) != FALSE;
     const auto numberInput = [&](int id, std::size_t value) {
@@ -2981,14 +3257,43 @@ int App::run(HINSTANCE instance, int show) {
         DestroyWindow(created);
         return 1;
     }
-    layoutNumberEdits();
+    const bool bufferedPaintReady = SUCCEEDED(BufferedPaintInit());
+    if (bufferedPaintReady) {
+        const auto acrylic = reinterpret_cast<DWORD_PTR>(&acrylicBackdrop);
+        SetWindowSubclass(codecPicker, paintNativeControl, 0, acrylic);
+        for (const auto& input : {ladderCount, hearingLadderCount, cacheLimit}) {
+            SetWindowSubclass(input.edit, paintNativeControl, 0, acrylic);
+            if (input.spinner) SetWindowSubclass(input.spinner, paintNativeControl, 0, acrylic);
+        }
+    }
+    layoutNativeControls();
     updateAppearance();
     SetTimer(created, 1, 33, nullptr);
     ShowWindow(created, show);
     UpdateWindow(created);
+    prefetchFirstAudio();
     MSG msg {};
     int result = 0;
     while ((result = GetMessageW(&msg, nullptr, 0, 0)) > 0) {
+        if (msg.message == WM_KEYDOWN && (msg.hwnd == codecPicker || ComboBox_GetDroppedState(codecPicker))) {
+            const bool repeat = (msg.lParam & (1LL << 30)) != 0;
+            if (msg.wParam == VK_TAB || msg.wParam == VK_ESCAPE) {
+                if (ComboBox_GetDroppedState(codecPicker)) {
+                    restoreCodecSelection();
+                    ComboBox_ShowDropdown(codecPicker, FALSE);
+                }
+                if (msg.wParam == VK_TAB) key(VK_TAB, repeat);
+                continue;
+            }
+            if (msg.wParam == VK_RETURN) {
+                if (!repeat) {
+                    const bool open = ComboBox_GetDroppedState(codecPicker) != FALSE;
+                    if (open) commitCodecSelection();
+                    ComboBox_ShowDropdown(codecPicker, !open);
+                }
+                continue;
+            }
+        }
         if (msg.message == WM_KEYDOWN && isNumberEdit(msg.hwnd)) {
             const bool repeat = (msg.lParam & (1LL << 30)) != 0;
             if (msg.wParam == 'A' && (GetKeyState(VK_CONTROL) & 0x8000)) {
@@ -3012,12 +3317,15 @@ int App::run(HINSTANCE instance, int show) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+    if (bufferedPaintReady) BufferedPaintUnInit();
     return result < 0 ? 1 : static_cast<int>(msg.wParam);
 }
 
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
+    // Disable IME for the process before creating any windows.
+    ImmDisableIME(static_cast<DWORD>(-1));
     SetProcessDPIAware();
     const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     int result = 1;

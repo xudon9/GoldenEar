@@ -71,6 +71,8 @@ void testSessions() {
     std::mt19937_64 random(57);
     Session ladder(Mode::Abx, Difficulty::Ladder, {0, 2, 4}, 3, random);
     require(ladder.trial.profile == 0, "Ladder must start at the easiest enabled profile");
+    require(!ladder.shuffleTracks && ladder.trial.track == 0 && ladder.previewNext().value().track == 0,
+            "Sessions should keep the first track by default");
     auto track = ladder.trial.track;
     ladder.advance(Advance::ChangeSong);
     require(ladder.trial.track != track && ladder.trial.profile == 0 && ladder.replaced == 1,
@@ -167,6 +169,10 @@ void testSessions() {
     require(fixedTrack.previewNext().value().track != fixedTrack.trial.track, "Turning on shuffle should preview a different track");
     Session shuffledRestart(Mode::Abx, Difficulty::Random, {0}, 3, random, false, true, 1);
     require(shuffledRestart.trial.track != 1, "Starting a shuffled session should avoid the previous track");
+    Session chosenFirst(Mode::Abx, Difficulty::Random, {0}, 3, random, false, true, {},
+                        Session::defaultTrialsPerLevel, 2);
+    require(chosenFirst.trial.track == 2 && chosenFirst.previewNext().value().track != 2,
+            "The chosen first track must play before shuffling subsequent trials");
     require(shuffled.randomOtherTrack() == shuffled.trial.track, "A single-song repertoire has no alternative");
 
     Session preset(Mode::Abx, Difficulty::Ladder, {0, 2}, 2, random, false, false, {}, 3);
@@ -536,7 +542,7 @@ void testEncodedAudioCache() {
             "Disabling the cache must clear retained entries and let an in-flight encode finish without caching");
 }
 
-void testCodecs() {
+void testCodecs(const fs::path& ffmpeg) {
     constexpr int rate = 96000;
     const auto path = fs::temp_directory_path() / (L"Golden Ear 测试 " + std::to_wstring(GetCurrentProcessId()) + L".wav");
     struct Cleanup {
@@ -547,7 +553,7 @@ void testCodecs() {
     EncodedAudioCache cache;
     const auto noEncode = [] { return EncodedAudioCache::Bytes {}; };
     for (const auto& profile : profiles) {
-        const auto prepared = prepareAudio(cache, path, profile, rate);
+        const auto prepared = prepareAudio(cache, path, profile, rate, {}, ffmpeg);
         if (!prepared.audio) {
             std::wcerr << L"Audio issue " << static_cast<int>(prepared.error.issue) << L" " << prepared.error.detail << L'\n';
         }
@@ -609,21 +615,22 @@ void testCodecs() {
     std::stop_source stop;
     stop.request_stop();
     EncodedAudioCache prefetched;
-    prefetchAudio(prefetched, path, profiles[0], stop.get_token());
+    prefetchAudio(prefetched, path, profiles[0], stop.get_token(), ffmpeg);
     require(!prefetched.getOrEncode(path, profiles[0], noEncode), "Cancelled prefetch must leave the cache empty");
-    require(prepareAudio(cache, path, profiles[0], rate, stop.get_token()).error.issue == AudioIssue::Cancelled,
+    require(prepareAudio(cache, path, profiles[0], rate, stop.get_token(), ffmpeg).error.issue == AudioIssue::Cancelled,
             "Cancelled preparation returned the wrong error");
-    prefetchAudio(prefetched, path, profiles[0]);
+    prefetchAudio(prefetched, path, profiles[0], {}, ffmpeg);
     require(prefetched.getOrEncode(path, profiles[0], noEncode) != nullptr, "Prefetch should populate the audio cache");
     for (const auto& profile : {profiles.front(), profiles.back()}) {
-        const auto foreground = prepareAudio(cache, path, profile, rate);
-        const auto background = prepareAudio(prefetched, path, profile, rate);
+        const auto foreground = prepareAudio(cache, path, profile, rate, {}, ffmpeg);
+        const auto background = prepareAudio(prefetched, path, profile, rate, {}, ffmpeg);
         require(foreground.audio && background.audio && foreground.audio->samples == background.audio->samples,
                 "Cached and newly encoded audio should produce the same aligned samples");
     }
     fs::path missing = path;
     missing += L".missing";
-    require(prepareAudio(cache, missing, profiles[0], rate).error.issue == AudioIssue::TrackMissing, "Missing track returned the wrong error");
+    require(prepareAudio(cache, missing, profiles[0], rate, {}, ffmpeg).error.issue == AudioIssue::TrackMissing,
+            "Missing track returned the wrong error");
 }
 
 void testOutputDevice() {
@@ -693,7 +700,7 @@ void testOutputDevice() {
 int main(int argc, char** argv) {
     try {
         if (argc > 1 && std::string_view(argv[1]) == "--audio") {
-            testCodecs();
+            testCodecs(argc > 2 ? fs::path(argv[2]) : fs::path());
         } else if (argc > 1 && std::string_view(argv[1]) == "--playback") {
             testOutputDevice();
         } else {

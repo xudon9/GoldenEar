@@ -56,9 +56,10 @@ struct PreparedResult {
 };
 
 class EncodedAudioCache;
-void prefetchAudio(EncodedAudioCache& cache, const std::filesystem::path& track, const Profile& profile, std::stop_token stop = {});
+void prefetchAudio(EncodedAudioCache& cache, const std::filesystem::path& track, const Profile& profile,
+                   std::stop_token stop = {}, const std::filesystem::path& ffmpeg = {});
 PreparedResult prepareAudio(EncodedAudioCache& cache, const std::filesystem::path& track, const Profile& profile,
-                            int outputRate, std::stop_token stop = {});
+                            int outputRate, std::stop_token stop = {}, const std::filesystem::path& ffmpeg = {});
 // Source 1 holds a fixed-length interval with the requested number of beeps.
 std::shared_ptr<PreparedAudio> prepareHearingBeeps(int frequency, int sampleRate, int beeps);
 
