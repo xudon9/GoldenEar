@@ -154,7 +154,7 @@ GE_TEXT(IdentifyQuestion, L"Which sample is lossless?", L"哪个样本是无损�
 GE_TEXT(Retry, L"Retry preparation", L"重新准备音频", L"Volver a preparar el audio")
 GE_TEXT(Skip, L"Skip", L"跳过", L"Omitir")
 GE_TEXT(ChooseTrack, L"Choose track", L"选择音轨", L"Elegir pista")
-GE_TEXT(FirstTrack, L"First track", L"首题音轨", L"Primera pista")
+GE_TEXT(TestTrack, L"Test track", L"测试音轨", L"Pista de prueba")
 GE_TEXT(RandomTrack, L"Random track", L"随机选择音轨", L"Pista al azar")
 GE_TEXT(SourceFormats, L"Lossless FLAC and WAV tracks", L"FLAC 和 WAV 无损音轨", L"Pistas FLAC y WAV sin pérdida")
 GE_TEXT(ChooseTrackHelp, L"Choose a track for the next comparison.", L"为下一次对比选择音轨。", L"Elige una pista para la siguiente comparación.")

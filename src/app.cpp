@@ -1302,7 +1302,7 @@ void App::setup(Canvas& canvas) {
     canvas.label(t(Text::Codec), rect(65, 276, 234, 24), Font::Bold);
     hits.push_back({CodecPicker, codecPickerArea});
     const auto first = firstTrackIndex();
-    canvas.label(t(Text::FirstTrack), rect(323, 276, 235, 24), Font::Bold);
+    canvas.label(t(Text::TestTrack), rect(323, 276, 235, 24), Font::Bold);
     button(canvas, ChooseTrack, rect(576, 269, 141, 30), t(Text::ChooseTrack), Style::Quiet, trackCount() > 1, Font::Small);
     if (first) canvas.label(trackTitle(*first), rect(323, 302, 394, 34), Font::Body);
     else canvas.label(t(Text::AddTrackToBegin), rect(323, 302, 394, 34), Font::Small, colors.muted);
@@ -2111,7 +2111,7 @@ void App::library(Canvas& canvas) {
             if (!active) button(canvas, RemoveBase + static_cast<int>(i - first), rect(603, y + 4, 115, 31), t(Text::Remove), Style::Quiet);
         }
         if ((active || canChooseTrack) && currentTrack == i) {
-            canvas.label(t(active ? Text::CurrentTrack : Text::FirstTrack), rect(chooseX, y + 4, 115, 31),
+            canvas.label(t(active ? Text::CurrentTrack : Text::TestTrack), rect(chooseX, y + 4, 115, 31),
                          Font::Small, colors.accent, DT_RIGHT);
         } else if (canChooseTrack) {
             button(canvas, PickTrackBase + static_cast<int>(i - first), rect(chooseX, y + 4, 115, 31),
