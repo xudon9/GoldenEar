@@ -2,6 +2,20 @@
 
 Golden Ear is a native Windows application for blind listening tests. Use ABX or Identify Hi-Fi to compare lossless tracks with MP3, AAC, LDAC, aptX HD, or SBC. Use Hearing Range to test which frequencies you can detect on your current audio setup. [Product requirements](PRD.md)
 
+## Screenshots
+
+**ABX in light mode.** Compare A, B, and X, loop a section of the track, and review the answer alongside the session scores.
+
+![Light-mode ABX session with a waveform loop, the revealed sample identities, and scores by bitrate](assets/screenshots/abx-light.png)
+
+**Identify Hi-Fi in dark mode.** Listen to A and B and choose which sample is lossless.
+
+![Dark-mode Identify Hi-Fi session with two sample cards, playback controls, and the answer buttons](assets/screenshots/identify-hi-fi-dark.png)
+
+**Hearing Range in dark mode.** Play a trial, count the beeps, and review results by frequency.
+
+![Dark-mode Hearing Range trial at 1 kHz with beep-count controls and a results table by frequency](assets/screenshots/hearing-range-dark.png)
+
 ## Download for Windows
 
 Choose a Windows AMD64 ZIP, extract the entire archive, and run `golden-ear.exe`. Both ZIPs include the bundled tracks. [GitHub Releases](https://github.com/xudon9/GoldenEar/releases)

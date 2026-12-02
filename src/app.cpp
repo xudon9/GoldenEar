@@ -193,6 +193,7 @@ constexpr std::array scenarioNames {Text::AacEveryday, Text::AacHigherRate, Text
 std::wstring_view codecName(Codec codec) { return codecNames[static_cast<std::size_t>(codec)]; }
 enum class ThemeSetting { System, Light, Dark };
 enum class Font { Small, Body, Bold, Title, Hero, Sample, Mono, Chinese, Icon, Count };
+using FontSet = std::array<HFONT, static_cast<std::size_t>(Font::Count)>;
 enum class Style { Normal, Primary, Selected, Quiet, Flat };
 enum class TransportIcon { Play, Pause, Rewind, FastForward };
 // These glyphs are shared by Segoe Fluent Icons and Segoe MDL2 Assets.
@@ -566,7 +567,8 @@ RECT startupWindowBounds(DWORD style) {
     const int workWidth = workArea.right - workArea.left;
     const int workHeight = workArea.bottom - workArea.top;
     const int margin = MulDiv(24, dpi, 96);
-    const double scale = std::min({1.45 * dpi / 96.0,
+    constexpr int preferredClientWidth = 1200;
+    const double scale = std::min({static_cast<double>(MulDiv(preferredClientWidth, dpi, 96)) / width,
         std::max(1, workWidth - frameWidth - margin) / static_cast<double>(width),
         std::max(1, workHeight - frameHeight - margin) / static_cast<double>(height)});
     const int outerWidth = std::max(1, static_cast<int>(width * scale)) + frameWidth;
@@ -615,8 +617,8 @@ LRESULT CALLBACK paintNativeControl(HWND child, UINT message, WPARAM wParam, LPA
 
 class Canvas {
 public:
-    Canvas(HDC dc, const std::array<HFONT, static_cast<std::size_t>(Font::Count)>& fonts, const Palette& colors)
-        : dc(dc), fonts(fonts), colors(colors) {
+    Canvas(HDC dc, const FontSet& fonts, const Palette& colors, int textViewportWidth = 0)
+        : dc(dc), fonts(fonts), colors(colors), textViewportWidth(textViewportWidth) {
         SetBkMode(dc, TRANSPARENT);
     }
 
@@ -713,17 +715,18 @@ public:
     bool hasActionIcons() const { return fonts[static_cast<std::size_t>(Font::Icon)] != nullptr; }
 
     int textWidth(std::wstring_view value, Font font) const {
+        const int saved = beginText();
         SelectObject(dc, fonts[static_cast<std::size_t>(font)]);
         SIZE size {};
         GetTextExtentPoint32W(dc, value.data(), static_cast<int>(value.size()), &size);
-        return size.cx;
+        if (!saved) return size.cx;
+        RestoreDC(dc, saved);
+        return MulDiv(size.cx, width, textViewportWidth);
     }
 
     void label(std::wstring_view value, RECT area, Font font, std::optional<COLORREF> color = {}, UINT align = DT_LEFT) const {
-        SelectObject(dc, fonts[static_cast<std::size_t>(font)]);
-        SetTextColor(dc, color.value_or(colors.textColor));
-        DrawTextW(dc, value.data(), static_cast<int>(value.size()), &area,
-                  align | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+        drawText(value, area, font, color.value_or(colors.textColor),
+                 align | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
     }
 
     void keycap(std::wstring_view key, int right, int top, bool highlighted, COLORREF border) const {
@@ -735,15 +738,36 @@ public:
     }
 
     void paragraph(std::wstring_view value, RECT area, Font font, std::optional<COLORREF> color = {}) const {
-        SelectObject(dc, fonts[static_cast<std::size_t>(font)]);
-        SetTextColor(dc, color.value_or(colors.muted));
-        DrawTextW(dc, value.data(), static_cast<int>(value.size()), &area, DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS);
+        drawText(value, area, font, color.value_or(colors.muted), DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS);
     }
 
 private:
+    int beginText() const {
+        if (!textViewportWidth) return 0;
+        const int saved = SaveDC(dc);
+        if (saved) {
+            SetMapMode(dc, MM_TEXT);
+            SetWindowOrgEx(dc, 0, 0, nullptr);
+            SetViewportOrgEx(dc, 0, 0, nullptr);
+        }
+        return saved;
+    }
+
+    void drawText(std::wstring_view value, RECT area, Font font, COLORREF color, UINT flags) const {
+        POINT corners[] {{area.left, area.top}, {area.right, area.bottom}};
+        // Keep layout scaling for the bounds, then measure and draw glyphs in device pixels.
+        const int saved = textViewportWidth && LPtoDP(dc, corners, 2) ? beginText() : 0;
+        if (saved) area = {corners[0].x, corners[0].y, corners[1].x, corners[1].y};
+        SelectObject(dc, fonts[static_cast<std::size_t>(font)]);
+        SetTextColor(dc, color);
+        DrawTextW(dc, value.data(), static_cast<int>(value.size()), &area, flags);
+        if (saved) RestoreDC(dc, saved);
+    }
+
     HDC dc;
-    const std::array<HFONT, static_cast<std::size_t>(Font::Count)>& fonts;
+    const FontSet& fonts;
     const Palette& colors;
+    int textViewportWidth;
 };
 
 class App {
@@ -806,6 +830,7 @@ private:
     LRESULT waveformMessage(UINT message, WPARAM wParam, LPARAM lParam);
     static LRESULT CALLBACK waveformProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
     void updateLanguage();
+    bool updatePaintFonts(int viewportHeight);
     void updateAppearance();
     void chooseAccentColor();
     void chooseFfmpeg();
@@ -863,7 +888,9 @@ private:
     int controlFontHeight = 0;
     bool acrylicBackdrop = false;
     unsigned backdropOpacity = 0;
-    std::array<HFONT, static_cast<std::size_t>(Font::Count)> fonts {};
+    FontSet fonts {};
+    FontSet paintFonts {};
+    int paintFontViewportHeight = 0;
     Palette colors = lightColors;
     Settings settings;
     const std::vector<BundledTrack> bundledTracks = loadBundledTracks();
@@ -978,6 +1005,7 @@ void App::updateLanguage() {
     const Language next = settings.language == LanguageSetting::Auto ? systemLanguage : resolveLanguage(settings.language);
     if (fonts[0] && next == locale.language()) return;
     locale = Localizer(next);
+    paintFontViewportHeight = 0;
     for (HFONT existing : fonts) if (existing) DeleteObject(existing);
     const bool chinese = next == Language::SimplifiedChinese;
     const wchar_t* uiFamily = chinese ? L"Microsoft YaHei UI" : L"Segoe UI";
@@ -996,6 +1024,28 @@ void App::updateLanguage() {
     auto& icons = fonts[static_cast<std::size_t>(Font::Icon)];
     icons = createIconFont(L"Segoe Fluent Icons");
     if (!icons) icons = createIconFont(L"Segoe MDL2 Assets");
+}
+
+bool App::updatePaintFonts(int viewportHeight) {
+    if (paintFontViewportHeight == viewportHeight) return true;
+
+    FontSet next {};
+    for (std::size_t i = 0; i < fonts.size(); ++i) {
+        if (!fonts[i]) continue;
+        LOGFONTW info {};
+        if (GetObjectW(fonts[i], sizeof(info), &info)) {
+            info.lfHeight = std::min(-1, MulDiv(info.lfHeight, viewportHeight, height));
+            next[i] = CreateFontIndirectW(&info);
+        }
+        if (!next[i]) {
+            for (const auto font : next) if (font) DeleteObject(font);
+            return false;
+        }
+    }
+    for (const auto font : paintFonts) if (font) DeleteObject(font);
+    paintFonts = next;
+    paintFontViewportHeight = viewportHeight;
+    return true;
 }
 
 void App::chooseAccentColor() {
@@ -1020,6 +1070,7 @@ App::~App() {
         preparation.join();
     }
     for (HFONT font : fonts) DeleteObject(font);
+    for (HFONT font : paintFonts) DeleteObject(font);
     if (controlFont) DeleteObject(controlFont);
     if (headerIcon) DestroyIcon(headerIcon);
 }
@@ -3033,7 +3084,8 @@ void App::paint() {
         SetWindowExtEx(memory, width, height, nullptr);
         SetViewportExtEx(memory, layout.w, layout.h, nullptr);
         SetViewportOrgEx(memory, layout.x, layout.y, nullptr);
-        Canvas canvas(memory, fonts, colors);
+        const bool deviceText = updatePaintFonts(layout.h);
+        Canvas canvas(memory, deviceText ? paintFonts : fonts, colors, deviceText ? layout.w : 0);
         draw(canvas);
         RestoreDC(memory, -1);
         if (pixels) {
